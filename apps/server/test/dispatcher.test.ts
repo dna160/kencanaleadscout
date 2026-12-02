@@ -538,4 +538,24 @@ describe.skipIf(!hasDb)("planner + dispatcher over the real schema", async () =>
       await db`delete from salespeople where full_name ilike ${`%${name}%`}`;
     }
   });
+  it("no catch-up blast: a message still unsent after 48 h (e.g. the number was logged out) is dropped, with its CC", async () => {
+    await disp.syncMode(db, "on", new Date());
+    const so = await seedSo("cu1", { kontak: "0812-9100-0021" });
+    await derive(["cu1"]);
+    await disp.planEvents(deps());
+    await db`update notify_ledger set created_at = now() - interval '49 hours' where so_no = ${so}`;
+    await disp.dispatchOnce(deps());
+    expect(sentTo("+6281291000021")).toEqual([]);
+    expect((await ledger(so)).map((l) => [l.recipient_role, l.status, l.cancel_reason])).toEqual([
+      ["customer", "cancelled", "stale_event"],
+      ["sales_cc", "cancelled", "stale_event"],
+    ]);
+    // A message held only overnight (under 48 h) still goes.
+    const so2 = await seedSo("cu2", { kontak: "0812-9100-0022" });
+    await derive(["cu2"]);
+    await disp.planEvents(deps());
+    await db`update notify_ledger set created_at = now() - interval '14 hours' where so_no = ${so2}`;
+    await disp.dispatchOnce(deps());
+    expect(sentTo("+6281291000022")).toHaveLength(1);
+  });
 });

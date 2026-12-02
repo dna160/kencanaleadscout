@@ -290,6 +290,7 @@ interface LedgerRow {
   attempts: number;
   meta: Record<string, unknown>;
   due_at: Date | null;
+  created_at: Date;
 }
 
 export interface DispatchResult {
@@ -312,7 +313,7 @@ async function claim(deps: DispatchDeps): Promise<LedgerRow[]> {
         for update skip locked
      )
     returning id::text, mode, milestone, so_no, recipient_role, to_number, body, status, cancel_reason,
-              idempotency_key, subject_ref, attempts, meta, due_at
+              idempotency_key, subject_ref, attempts, meta, due_at, created_at
   `;
   // UPDATE … RETURNING yields rows in PHYSICAL order, not the subquery's. The
   // processing order matters (a customer row must settle before its CC, which
@@ -405,6 +406,13 @@ async function sentTodayTo(deps: DispatchDeps, e164: string): Promise<number> {
 async function processCustomer(deps: DispatchDeps, row: LedgerRow): Promise<void> {
   const { db, mode } = deps;
   const m = row.milestone as Milestone;
+  // No catch-up blast (PRD §16): a message still unsent after twice the event
+  // age limit (48 h by default: a gateway logged out for days, a long pause)
+  // is news no longer. Twice, so a night's quiet hours or a day's cap never
+  // drop a message. Its rep copy follows it (cancelled sibling ⇒ cancelled CC).
+  if (deps.now().getTime() - row.created_at.getTime() > 2 * deps.maxEventAgeHours * 3_600_000) {
+    return finish(deps, row, { status: "cancelled", cancel_reason: "stale_event" });
+  }
   const isDelivery = DO_MILESTONES.includes(m);
   const order = await loadLiveOrder(db, row.so_no, isDelivery ? row.subject_ref : null);
   if (!order) return finish(deps, row, { status: "cancelled", cancel_reason: "so_missing" });
