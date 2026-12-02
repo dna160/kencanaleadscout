@@ -13,6 +13,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -73,8 +74,11 @@ func pnJID(pn string) (types.JID, error) {
 // ── whatsmeow ────────────────────────────────────────────────────────────────
 
 type MeowWA struct {
-	client *whatsmeow.Client
-	log    waLog.Logger
+	cmu       sync.RWMutex
+	client    *whatsmeow.Client
+	container *sqlstore.Container
+	onEvent   func(any)
+	log       waLog.Logger
 
 	mu        sync.Mutex
 	qrCode    string
@@ -90,19 +94,50 @@ func NewMeowWA(ctx context.Context, container *sqlstore.Container, log waLog.Log
 	if err != nil {
 		return nil, fmt.Errorf("load device: %w", err)
 	}
-	c := whatsmeow.NewClient(device, log.Sub("client"))
-	w := &MeowWA{client: c, log: log}
-	c.AddEventHandler(func(evt any) { onEvent(evt) })
+	w := &MeowWA{container: container, onEvent: onEvent, log: log}
+	w.client = w.newClient(device)
 	return w, nil
+}
+
+func (w *MeowWA) newClient(device *store.Device) *whatsmeow.Client {
+	c := whatsmeow.NewClient(device, w.log.Sub("client"))
+	c.AddEventHandler(func(evt any) { w.onEvent(evt) })
+	return c
+}
+
+// cl is the current WhatsApp client (replaced after a logout).
+func (w *MeowWA) cl() *whatsmeow.Client {
+	w.cmu.RLock()
+	defer w.cmu.RUnlock()
+	return w.client
+}
+
+// ResetAfterLogout replaces the client after WhatsApp removed the device.
+// whatsmeow deletes the session on LoggedOut but the old client keeps its
+// dead connection state: it reports itself connected and every pairing
+// request then fails with "websocket not connected" until the process
+// restarts. A fresh device and client, with a new QR session started, make
+// the number linkable again at once (Konfigurasi → Minta kode tautan).
+func (w *MeowWA) ResetAfterLogout(ctx context.Context) error {
+	device := w.container.NewDevice()
+	w.cmu.Lock()
+	old := w.client
+	w.client = w.newClient(device)
+	w.cmu.Unlock()
+	old.Disconnect()
+	w.mu.Lock()
+	w.qrRunning, w.qrCode, w.qrErr = false, "", ""
+	w.mu.Unlock()
+	return w.startQR(ctx)
 }
 
 // Start connects. Without a paired device it starts the QR flow first, as
 // whatsmeow requires (GetQRChannel before Connect).
 func (w *MeowWA) Start(ctx context.Context) error {
-	if w.client.Store.ID == nil {
+	if w.cl().Store.ID == nil {
 		return w.startQR(ctx)
 	}
-	return w.client.Connect()
+	return w.cl().Connect()
 }
 
 func (w *MeowWA) startQR(ctx context.Context) error {
@@ -114,7 +149,7 @@ func (w *MeowWA) startQR(ctx context.Context) error {
 	w.qrRunning = true
 	w.mu.Unlock()
 
-	ch, err := w.client.GetQRChannel(ctx)
+	ch, err := w.cl().GetQRChannel(ctx)
 	if err != nil {
 		w.mu.Lock()
 		w.qrRunning = false
@@ -144,18 +179,18 @@ func (w *MeowWA) startQR(ctx context.Context) error {
 		w.qrRunning = false
 		w.mu.Unlock()
 	}()
-	return w.client.Connect()
+	return w.cl().Connect()
 }
 
-func (w *MeowWA) Connected() bool { return w.client.IsConnected() }
-func (w *MeowWA) LoggedIn() bool  { return w.client.IsLoggedIn() }
+func (w *MeowWA) Connected() bool { return w.cl().IsConnected() }
+func (w *MeowWA) LoggedIn() bool  { return w.cl().IsLoggedIn() }
 func (w *MeowWA) OwnJID() string {
-	if w.client.Store.ID == nil {
+	if w.cl().Store.ID == nil {
 		return ""
 	}
-	return w.client.Store.ID.String()
+	return w.cl().Store.ID.String()
 }
-func (w *MeowWA) NewMessageID() string { return string(w.client.GenerateMessageID()) }
+func (w *MeowWA) NewMessageID() string { return string(w.cl().GenerateMessageID()) }
 
 func (w *MeowWA) Typing(ctx context.Context, toPN string, on bool) error {
 	jid, err := pnJID(toPN)
@@ -166,7 +201,7 @@ func (w *MeowWA) Typing(ctx context.Context, toPN string, on bool) error {
 	if on {
 		state = types.ChatPresenceComposing
 	}
-	return w.client.SendChatPresence(ctx, jid, state, types.ChatPresenceMediaText)
+	return w.cl().SendChatPresence(ctx, jid, state, types.ChatPresenceMediaText)
 }
 
 // Send addresses by phone number; whatsmeow resolves the LID through its store
@@ -179,16 +214,16 @@ func (w *MeowWA) Send(ctx context.Context, toPN, text, messageID string) error {
 	}
 	msg := &waE2E.Message{Conversation: proto.String(text)}
 	extra := whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)}
-	_, err = w.client.SendMessage(ctx, jid, msg, extra)
+	_, err = w.cl().SendMessage(ctx, jid, msg, extra)
 	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
-		res, cerr := w.client.IsOnWhatsApp(ctx, []string{"+" + jid.User})
+		res, cerr := w.cl().IsOnWhatsApp(ctx, []string{"+" + jid.User})
 		if cerr != nil {
 			return fmt.Errorf("check before resend: %w", cerr)
 		}
 		if len(res) == 0 || !res[0].IsIn {
 			return ErrNotOnWhatsApp
 		}
-		_, err = w.client.SendMessage(ctx, jid, msg, extra)
+		_, err = w.cl().SendMessage(ctx, jid, msg, extra)
 		if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
 			return ErrNotOnWhatsApp
 		}
@@ -201,7 +236,7 @@ func (w *MeowWA) SendImage(ctx context.Context, toPN, caption, mime string, data
 	if err != nil {
 		return err
 	}
-	up, err := w.client.Upload(ctx, data, whatsmeow.MediaImage)
+	up, err := w.cl().Upload(ctx, data, whatsmeow.MediaImage)
 	if err != nil {
 		return fmt.Errorf("upload image: %w", err)
 	}
@@ -215,7 +250,7 @@ func (w *MeowWA) SendImage(ctx context.Context, toPN, caption, mime string, data
 		FileSHA256:    up.FileSHA256,
 		FileLength:    proto.Uint64(up.FileLength),
 	}}
-	_, err = w.client.SendMessage(ctx, jid, msg, whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)})
+	_, err = w.cl().SendMessage(ctx, jid, msg, whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)})
 	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
 		return ErrNotOnWhatsApp
 	}
@@ -231,7 +266,7 @@ func (w *MeowWA) SendContact(ctx context.Context, toPN, displayName, vcard, mess
 		DisplayName: proto.String(displayName),
 		Vcard:       proto.String(vcard),
 	}}
-	_, err = w.client.SendMessage(ctx, jid, msg, whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)})
+	_, err = w.cl().SendMessage(ctx, jid, msg, whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)})
 	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
 		return ErrNotOnWhatsApp
 	}
@@ -240,7 +275,7 @@ func (w *MeowWA) SendContact(ctx context.Context, toPN, displayName, vcard, mess
 
 // DownloadImage fetches and decrypts an inbound image.
 func (w *MeowWA) DownloadImage(ctx context.Context, img *waE2E.ImageMessage) ([]byte, error) {
-	return w.client.Download(ctx, img)
+	return w.cl().Download(ctx, img)
 }
 
 func (w *MeowWA) Check(ctx context.Context, pns []string) ([]CheckResult, error) {
@@ -252,7 +287,7 @@ func (w *MeowWA) Check(ctx context.Context, pns []string) ([]CheckResult, error)
 		}
 		q = append(q, "+"+jid.User)
 	}
-	res, err := w.client.IsOnWhatsApp(ctx, q)
+	res, err := w.cl().IsOnWhatsApp(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +296,7 @@ func (w *MeowWA) Check(ctx context.Context, pns []string) ([]CheckResult, error)
 		cr := CheckResult{PN: r.Query, OnWhatsApp: r.IsIn}
 		if r.IsIn {
 			cr.JID = r.JID.String()
-			if lid, err := w.client.Store.LIDs.GetLIDForPN(ctx, r.JID); err == nil && !lid.IsEmpty() {
+			if lid, err := w.cl().Store.LIDs.GetLIDForPN(ctx, r.JID); err == nil && !lid.IsEmpty() {
 				cr.LID = lid.String()
 			}
 		}
@@ -271,15 +306,15 @@ func (w *MeowWA) Check(ctx context.Context, pns []string) ([]CheckResult, error)
 }
 
 func (w *MeowWA) Pair(ctx context.Context) PairState {
-	if w.client.Store.ID != nil {
-		return PairState{Paired: true, JID: w.client.Store.ID.String()}
+	if w.cl().Store.ID != nil {
+		return PairState{Paired: true, JID: w.cl().Store.ID.String()}
 	}
 	w.mu.Lock()
 	running := w.qrRunning
 	w.mu.Unlock()
 	if !running {
 		// The previous QR session timed out: start a fresh one.
-		w.client.Disconnect()
+		w.cl().Disconnect()
 		if err := w.startQR(context.Background()); err != nil {
 			return PairState{Error: err.Error()}
 		}
@@ -296,19 +331,46 @@ func (w *MeowWA) Pair(ctx context.Context) PairState {
 // PairPhone returns the 8-character code to type on the phone (Linked devices →
 // Link with phone number instead), the alternative to scanning a QR.
 func (w *MeowWA) PairPhone(ctx context.Context, phone string) (string, error) {
-	if w.client.Store.ID != nil {
+	if w.cl().Store.ID != nil {
 		return "", errors.New("already paired")
 	}
 	jid, err := pnJID(phone)
 	if err != nil {
 		return "", err
 	}
-	if !w.client.IsConnected() {
+	w.mu.Lock()
+	running := w.qrRunning
+	w.mu.Unlock()
+	if !running || !w.cl().IsConnected() {
+		// No live pairing session (it timed out, or the connection died): start one.
+		w.cl().Disconnect()
+		w.mu.Lock()
+		w.qrRunning = false
+		w.mu.Unlock()
 		if err := w.startQR(context.Background()); err != nil {
 			return "", err
 		}
 	}
-	return w.client.PairPhone(ctx, jid.User, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	// whatsmeow wants PairPhone after the first QR event: the pairing
+	// handshake must be up, not just the socket.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		w.mu.Lock()
+		ready := w.qrCode != ""
+		w.mu.Unlock()
+		if ready && w.cl().IsConnected() {
+			break
+		}
+		if time.Now().After(deadline) {
+			return "", errors.New("WhatsApp did not start a pairing session in time; try again")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return w.cl().PairPhone(ctx, jid.User, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 }
 
 // ResolvePN returns the phone-number JID for an inbound sender: the sender
@@ -319,7 +381,7 @@ func (w *MeowWA) ResolvePN(ctx context.Context, sender, alt types.JID) (pn strin
 		if alt.Server == types.DefaultUserServer {
 			return alt.User, lid
 		}
-		if p, err := w.client.Store.LIDs.GetPNForLID(ctx, sender); err == nil && !p.IsEmpty() {
+		if p, err := w.cl().Store.LIDs.GetPNForLID(ctx, sender); err == nil && !p.IsEmpty() {
 			return p.User, lid
 		}
 		return "", lid

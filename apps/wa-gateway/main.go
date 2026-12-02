@@ -149,7 +149,7 @@ func main() {
 		sh, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sh)
-		wa.client.Disconnect()
+		wa.cl().Disconnect()
 	}()
 	log.Printf("wa-gateway listening on %s (paired=%v)", srv.Addr, wa.OwnJID() != "")
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -222,6 +222,15 @@ func handleEvent(ctx context.Context, wa *MeowWA, n Notifier, evt any) {
 	case *events.LoggedOut:
 		log.Printf("LOGGED OUT (reason %v): re-pair from /notify", e.Reason)
 		n.Notify(Event{Type: "logged_out", Code: int(e.Reason)})
+		// Outside the event handler: the reset disconnects the old client.
+		go func() {
+			time.Sleep(2 * time.Second)
+			if err := wa.ResetAfterLogout(ctx); err != nil {
+				log.Printf("reset after logout failed: %v (restart the service to re-pair)", err)
+			} else {
+				log.Print("ready to re-pair: new pairing session started")
+			}
+		}()
 	case *events.TemporaryBan:
 		log.Printf("TEMPORARY BAN: %s", e.String())
 		n.Notify(Event{Type: "temporary_ban", Code: int(e.Code), ExpiresS: int(e.Expire.Seconds())})
