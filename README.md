@@ -96,6 +96,12 @@ docker compose up --build  # → http://localhost:8080
 - `GET /api/stats` — champion aggregates (totals, by_rep, by_day, by_tier, recent).
 - `GET /health` — `{ ok, db }`.
 
+**Mirae Estimator (`/estimator`)**
+- `/api/estimator/*` — server-side proxy to the separate `mirae-estimator` service; adds
+  `X-API-Key` so the key never reaches the browser. Forwards only the review screen's
+  paths (projects, drawings upload, run, lines, flags, page crops, export, catalogue items);
+  everything else is a 404. PDF parsing and model calls run in the estimator, not here.
+
 ### Output contract (Part A)
 
 Input rows + appended columns: `wa_found`, `wa_numbers` (E.164, comma-sep),
@@ -116,6 +122,8 @@ Only WhatsApp-capable Indonesian mobiles survive normalization — landlines
 | `REQUEST_TIMEOUT_MS` | `12000` | Per-request fetch timeout. |
 | `MAX_PAGES_PER_SITE` | `4` | Homepage + 3 discovered pages. |
 | `DATABASE_URL` | — | Postgres (Part B). Absent ⇒ Part B returns 503, Part A still works. |
+| `ESTIMATOR_URL` | — | Mirae Estimator service. Railway: `http://mirae-estimator.railway.internal:8000`; locally the public URL. Absent ⇒ `/estimator` API returns 503. |
+| `ESTIMATOR_API_KEY` | — | Sent to the estimator as `X-API-Key`, server-side only. On Railway: `${{mirae-estimator.ESTIMATOR_API_KEY}}`. |
 
 ---
 
