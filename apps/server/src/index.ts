@@ -47,6 +47,7 @@ import { colorGatewayRoutes } from "./routes/color-gateway.js";
 import { syHunterRoutes } from "./routes/sy-hunter.js";
 import { stockRoutes } from "./routes/stock.js";
 import { stockAtpRoutes } from "./routes/stock-atp.js";
+import { estimatorRoutes } from "./routes/estimator.js";
 import { runStockMigrations } from "./db/migrateStock.js";
 import { runErpStockMigrations } from "./db/migrateErpStock.js";
 import { runNotifyMigrations } from "./db/migrateNotify.js";
@@ -145,6 +146,7 @@ async function main(): Promise<void> {
   app.get("/stock",      (_req, reply) => reply.header("Cache-Control", NC).sendFile("stock.html"));
   app.get("/stock-ppic", (_req, reply) => reply.header("Cache-Control", NC).sendFile("stock-ppic.html"));
   app.get("/notify",     (_req, reply) => reply.header("Cache-Control", NC).sendFile("notify.html"));
+  app.get("/estimator",  (_req, reply) => reply.header("Cache-Control", NC).sendFile("estimator.html"));
 
   // Kabar Pesanan: customer order notifications (config + test pipeline, stub channel by default).
   await app.register(notifyRoutes);
@@ -209,6 +211,9 @@ async function main(): Promise<void> {
   // [STK 2.0] SO-driven Available-to-Promise. Owns GET /api/stock/summary —
   // stockRoutes no longer registers it, so the path cannot be shadowed.
   await app.register(stockAtpRoutes);
+
+  // Mirae Estimator: proxy to the separate estimator service (adds X-API-Key).
+  await app.register(estimatorRoutes);
 
   await bootDatabase(app);
   startCadenceEngine();
