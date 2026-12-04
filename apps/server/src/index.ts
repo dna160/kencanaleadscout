@@ -60,6 +60,7 @@ import { waEventRoutes } from "./routes/wa-events.js";
 import { notifyAdminRoutes } from "./routes/notify-admin.js";
 import { notifyChatRoutes } from "./routes/notify-chat.js";
 import { notifyDispatchRoutes } from "./routes/notify-dispatch.js";
+import { kirimRoutes } from "./routes/kirim.js";
 import { startOrderSync, stopOrderSync } from "./erp/orderSync.js";
 import { erpWebhookRoutes } from "./routes/erp-webhook.js";
 import { notifyRoutes } from "./routes/notify.js";
@@ -145,6 +146,7 @@ async function main(): Promise<void> {
   app.get("/stock",      (_req, reply) => reply.header("Cache-Control", NC).sendFile("stock.html"));
   app.get("/stock-ppic", (_req, reply) => reply.header("Cache-Control", NC).sendFile("stock-ppic.html"));
   app.get("/notify",     (_req, reply) => reply.header("Cache-Control", NC).sendFile("notify.html"));
+  app.get("/kirim",      (_req, reply) => reply.header("Cache-Control", NC).sendFile("kirim.html"));
 
   // Kabar Pesanan: customer order notifications (config + test pipeline, stub channel by default).
   await app.register(notifyRoutes);
@@ -159,6 +161,7 @@ async function main(): Promise<void> {
   // "Pesan" tab: WhatsApp-style conversations on the notification number, with admin replies.
   await app.register(notifyChatRoutes);
   await app.register(notifyDispatchRoutes);
+  await app.register(kirimRoutes);
 
   // [A] Scraper APIs.
   await app.register(enrichRoutes);

@@ -5,12 +5,13 @@
  * POST /api/notify/dispatch/mark              {doIds[], action: delayed, date?}            [token]
  * POST /api/notify/dispatch/undo              {doId}                                       [token]
  * POST /api/notify/holds/:id/keep            "Tetap sesuai jadwal": close a reschedule request [token]
- * PUT  /api/notify/dispatch/settings          partial: reminder, departure source, contacts, reply agent [token]
+ * PUT  /api/notify/dispatch/settings          partial: reminder, factory PIN, contacts, reply agent [token]
  *
  * Writes record who acted from `x-notify-actor` (the name typed on /notify).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { normalizeNumber } from "@kencana/core";
+import { newPinRecord } from "../notify/factory.js";
 import { config } from "../config.js";
 import { getSql } from "../db/client.js";
 import { DispatchError, keepSchedule, listDispatch, markDispatch, undoDispatch } from "../notify/dispatch.js";
@@ -58,8 +59,8 @@ export async function notifyDispatchRoutes(app: FastifyInstance): Promise<void> 
     const ids = Array.isArray(body.doIds) ? body.doIds.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
     if (!ids.length || ids.length > 200) return reply.code(400).send({ error: "Pilih 1–200 surat jalan." });
     if (body.action === "departed") {
-      // PRD §21.3: "sedang dikirim" now comes from XTable (vehicle / driver on the DO).
-      return reply.code(400).send({ error: "Tanda Berangkat sudah tidak dipakai: isi No. kendaraan / sopir pada DO di XTable." });
+      // PRD §22: "sedang dikirim" comes only from the factory's button on /kirim.
+      return reply.code(400).send({ error: "Tanda Berangkat ditekan oleh gudang di halaman /kirim setelah truk keluar." });
     }
     if (body.action !== "delayed") return reply.code(400).send({ error: "action harus delayed." });
     const date = body.date == null || body.date === "" ? null : body.date;
@@ -122,7 +123,7 @@ export async function notifyDispatchRoutes(app: FastifyInstance): Promise<void> 
   });
 
   /**
-   * Konfigurasi for delivery and replies (PRD §20, §21.3, §21.4). Partial:
+   * Konfigurasi for delivery and replies (PRD §20, §21.4, §22). Partial:
    * only the fields sent are changed. Numbers are normalized to E.164; an
    * empty string clears a single number.
    */
@@ -160,7 +161,6 @@ export async function notifyDispatchRoutes(app: FastifyInstance): Promise<void> 
     const errors = [
       hourField("remindHour", "dispatch_remind_hour", -1),
       hourField("morningHour", "morning_notice_hour", 5),
-      boolField("departFromXtable", "depart_from_xtable"),
       boolField("morningNotice", "depart_morning_notice"),
       boolField("replyAgent", "reply_agent"),
       oneNumber("salesAdminNumber", "sales_admin_number"),
@@ -184,11 +184,24 @@ export async function notifyDispatchRoutes(app: FastifyInstance): Promise<void> 
       if (numbers.length > 10) errors.push("Paling banyak 10 nomor.");
       set["dispatch_remind_numbers"] = numbers;
     }
+    if (b["factoryPin"] !== undefined) {
+      const pin = typeof b["factoryPin"] === "string" ? b["factoryPin"].trim() : "";
+      if (!pin) {
+        set["factory_pin_hash"] = null;
+        set["factory_pin_salt"] = null;
+      } else if (!/^\d{4,8}$/.test(pin)) {
+        errors.push("PIN gudang harus 4–8 angka.");
+      } else {
+        const rec = newPinRecord(pin);
+        set["factory_pin_hash"] = rec.hash;
+        set["factory_pin_salt"] = rec.salt;
+      }
+    }
     if (errors.length) return reply.code(400).send({ error: errors[0] });
     if (Object.keys(set).length) {
       await db`update notify_settings set ${db(set)}, updated_at = now() where id = 1`;
     }
-    req.log.info({ actor: actor(req), fields: Object.keys(set) }, "notify delivery/reply settings changed");
+    req.log.info({ actor: actor(req), fields: Object.keys(set).filter((k) => !k.startsWith("factory_pin_")).concat(set["factory_pin_salt"] !== undefined ? ["factoryPin"] : []) }, "notify delivery/reply settings changed");
     return { settings: await readSettings(db) };
   });
 }
@@ -197,7 +210,7 @@ export interface DeliverySettings {
   remindHour: number;
   remindNumbers: string[];
   remindedOn: string | null;
-  departFromXtable: boolean;
+  factoryPinSet: boolean;
   morningNotice: boolean;
   morningHour: number;
   salesAdminNumber: string | null;
@@ -211,15 +224,15 @@ export interface DeliverySettings {
 export async function readSettings(db: any): Promise<DeliverySettings> {
   const [s] = await db`
     select dispatch_remind_hour, dispatch_remind_numbers, to_char(dispatch_reminded_on, 'YYYY-MM-DD') as reminded_on,
-           depart_from_xtable, depart_morning_notice, morning_notice_hour,
+           factory_pin_hash is not null as factory_pin_set, depart_morning_notice, morning_notice_hour,
            sales_admin_number, warehouse_number, escalation_number, reply_agent, reply_debounce_s
       from notify_settings where id = 1`;
   return {
     remindHour: s?.dispatch_remind_hour ?? 13,
     remindNumbers: s?.dispatch_remind_numbers ?? [],
     remindedOn: s?.reminded_on ?? null,
-    departFromXtable: s?.depart_from_xtable ?? true,
-    morningNotice: s?.depart_morning_notice ?? true,
+    factoryPinSet: s?.factory_pin_set ?? false,
+    morningNotice: s?.depart_morning_notice ?? false,
     morningHour: s?.morning_notice_hour ?? 8,
     salesAdminNumber: s?.sales_admin_number ?? null,
     warehouseNumber: s?.warehouse_number ?? null,

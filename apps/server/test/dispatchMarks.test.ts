@@ -1,7 +1,7 @@
 /**
- * Kabar Pesanan PRD §20: "barang dikirim" and "jadwal berubah" from staff
- * marks on the Pengiriman tab, Selaras sj_date edits, and the afternoon
- * reminder of unmarked deliveries.
+ * Kabar Pesanan PRD §20/§22: "sedang dikirim" from the factory's /kirim
+ * button, "jadwal berubah" from staff marks on the Pengiriman tab and Selaras
+ * sj_date edits, and the afternoon reminder of unconfirmed deliveries.
  *
  * The renderers always run. The marks → events → outbox → "sent" path runs
  * against Postgres (skipped without DATABASE_URL) with a recording channel.
@@ -15,12 +15,12 @@ describe("dispatch messages (pure)", () => {
   const ctx = sampleContext(new Date("2026-11-17T03:00:00Z"), "Rahmanto", "0813-1111-2222");
   const d = ctx.delivery!; // sjDate 2026-11-18
 
-  it("departed: on its way, with the vehicle and driver from XTable when filled, items and the check-on-arrival line", () => {
+  it("departed: on its way, with the plate and driver the factory gave, items and the check-on-arrival line", () => {
     const t = renderCustomerMessage("delivery_departed", ctx, { departure: { vehicle: "B 9012 KCN", driver: "Pak Udin" } });
     expect(t).toContain(`Pesanan *${ctx.soNo}* sedang dalam perjalanan ke alamat Anda.`);
-    expect(t).toContain(`No. surat jalan: ${d.sjNo}\nKendaraan: B 9012 KCN · Sopir: Pak Udin`);
+    expect(t).toContain(`No. surat jalan: ${d.sjNo}\nNo. polisi truk: B 9012 KCN · Sopir: Pak Udin`);
     expect(renderCustomerMessage("delivery_departed", ctx, { departure: { vehicle: null, driver: "Pak Udin" } })).toContain("\nSopir: Pak Udin");
-    expect(renderCustomerMessage("delivery_departed", ctx)).not.toMatch(/Kendaraan|Sopir/);
+    expect(renderCustomerMessage("delivery_departed", ctx)).not.toMatch(/No. polisi|Sopir/);
     expect(t).toContain("ALCOPAN GLOSSY WHITE 4mm / 0.21 × 10 lembar");
     expect(t).toContain("Mohon periksa kondisi");
     expect(t).toContain("Balas STOP");
@@ -75,7 +75,8 @@ describe("dispatch messages (pure)", () => {
     const rows = Array.from({ length: 27 }, (_, i) => ({ sjNo: `KP/DO-${i}`, soNo: `SO.${i}`, customer: "TOKO" }));
     const t = renderDispatchReminder("2026-11-17", rows, false);
     expect(t).toContain("belum tercatat berangkat");
-    expect(t).toContain("No. kendaraan / sopir belum diisi di XTable");
+    expect(t).toContain("belum ditandai \"Sudah dikirim\" oleh gudang");
+    expect(t).toContain("/kirim");
     expect(t).toContain("Selasa, 17 November 2026");
     expect(t).toContain("• KP/DO-0 — SO.0 — TOKO");
     expect(t).toContain("• dan 2 lainnya");
@@ -110,6 +111,7 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
   const lane = await import("../src/erp/orderSync.js");
   const disp = await import("../src/notify/dispatcher.js");
   const marks = await import("../src/notify/dispatch.js");
+  const factory = await import("../src/notify/factory.js");
   const { runErpStockMigrations } = await import("../src/db/migrateErpStock.js");
   const { runOrderMigrations } = await import("../src/db/migrateOrders.js");
   const { runEventMigrations } = await import("../src/db/migrateEvents.js");
@@ -145,6 +147,7 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
     await db`delete from notify_ledger where so_no like ${`${P}%`} or to_number in (${REP}, ${ADMIN})`;
     await db`delete from notify_dispatch_marks where do_id like ${`${P}%`}`;
     await db`delete from notify_dispatch where do_id like ${`${P}%`}`;
+    await db`delete from notify_departures where do_id like ${`${P}%`}`;
     await db`delete from notify_do_holds where do_id like ${`${P}%`}`;
     await db`delete from order_events where so_no like ${`${P}%`}`;
     await db`delete from erp_so_line where id like ${`${P}%`}`;
@@ -157,7 +160,7 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
       update notify_settings set live_mode = null, kill_switch = false, milestones_enabled = '{}'::jsonb,
              dispatch_remind_hour = 13, dispatch_remind_numbers = '{}', dispatch_reminded_on = null,
              depart_from_xtable = true, depart_morning_notice = true, morning_notice_hour = 8, morning_noticed_on = null,
-             sales_admin_number = null, warehouse_number = null
+             sales_admin_number = null, warehouse_number = null, factory_pin_hash = null, factory_pin_salt = null
        where id = 1`;
   }
 
@@ -186,14 +189,18 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
   }
   const mark = (doId: string, action: "rescheduled", toDate: string | null = null, now = new Date()) =>
     marks.markDispatch(db, { doId, action, toDate, source: "staff", by: "Tester", now });
-  /** The warehouse fills the DO in XTable as the truck leaves; the lane re-reads it (WIB digits as UTC). */
-  async function depart(doId: string, f: { vehicle?: string | null; driver?: string | null; daysLate?: number } = {}): Promise<void> {
-    await db`
-      update erp_do_header set no_kendaraan = ${f.vehicle === undefined ? "B 9012 KCN" : f.vehicle},
-             driver = ${f.driver === undefined ? "Pak Udin" : f.driver},
-             erp_updated_at = now() + interval '7 hours' + make_interval(days => ${f.daysLate ?? 0}), synced_at = now()
-       where id = ${doId}`;
-    await store.deriveForTouched(db, { ...lane.emptyTouched(), do_header: [doId] });
+  /** The factory presses "Sudah dikirim" on /kirim (PRD §22). */
+  async function depart(
+    doId: string,
+    f: { plate?: string; driver?: string | null; now?: Date } = {},
+  ): Promise<{ departureId: string; plate: string }> {
+    return factory.markSent(db, {
+      doId,
+      plate: f.plate ?? "b 9012  kcn",
+      driver: f.driver === undefined ? "Pak Udin" : f.driver,
+      by: "Pak Gudang",
+      now: f.now ?? new Date(),
+    });
   }
   const ledger = async (so: string) =>
     db<{ milestone: string; recipient_role: string; status: string; cancel_reason: string | null; body: string | null }[]>`
@@ -226,66 +233,125 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
     await dbmod.closeDatabase();
   });
 
-  it("vehicle / driver filled in XTable on the day: 'sedang dikirim' with them, no rep CC; a re-edit never resends", async () => {
+  it("'Sudah dikirim' pressed on the day: 'sedang dikirim' with the plate and driver, no rep CC; pressed once only", async () => {
     const o = await seed("dep1", today());
     await disp.dispatchOnce(deps()); // step 1 · dijadwalkan (customer + CC)
     expect(sentTo(o.phone)).toHaveLength(1);
-    await depart(o.doId);
+    const r = await depart(o.doId);
+    expect(r.plate).toBe("B 9012 KCN"); // normalized
     await disp.dispatchOnce(deps());
     const msgs = sentTo(o.phone);
     expect(msgs).toHaveLength(2);
     expect(msgs[1]!.text).toContain("sedang dalam perjalanan ke alamat Anda.");
-    expect(msgs[1]!.text).toContain(`No. surat jalan: ${o.sjNo}\nKendaraan: B 9012 KCN · Sopir: Pak Udin`);
+    expect(msgs[1]!.text).toContain(`No. surat jalan: ${o.sjNo}\nNo. polisi truk: B 9012 KCN · Sopir: Pak Udin`);
     expect(msgs[1]!.text).not.toContain("nomor resmi notifikasi"); // introduced once, in step 1
     expect(sentTo(REP)).toHaveLength(1); // only step 1's CC
     const rows = await ledger(o.so);
     expect(rows.filter((x) => x.milestone === "delivery_departed").map((x) => [x.recipient_role, x.status])).toEqual([["customer", "sent"]]);
 
-    await depart(o.doId, { vehicle: "B 1111 ZZ" }); // corrected plate: same DO, no second message
+    await expect(depart(o.doId, { plate: "B 1111 ZZ" })).rejects.toThrow(/sudah ditandai terkirim/);
     await disp.dispatchOnce(deps());
     expect(sentTo(o.phone)).toHaveLength(2);
     await expect(mark(o.doId, "rescheduled", plus(1))).rejects.toThrow(/sudah berangkat/);
     const list = await marks.listDispatch(db, today());
-    expect(list.find((x) => x.do_id === o.doId)).toMatchObject({ departed_on: today(), vehicle: "B 1111 ZZ", dep_status: "sent" });
+    expect(list.find((x) => x.do_id === o.doId)).toMatchObject({ departed_on: today(), vehicle: "B 9012 KCN", driver: "Pak Udin", dep_status: "sent" });
+    const fl = await factory.factoryList(db, today());
+    expect(fl.find((x) => x.do_id === o.doId)).toMatchObject({ plate: "B 9012 KCN", by_name: "Pak Gudang", msg_status: "sent" });
   });
 
-  it("filled after the delivery day = backfill, recorded not sent; pickups and cancelled DOs never depart", async () => {
-    const late = await seed("dep3", plus(-1));
-    await depart(late.doId);
-    await disp.dispatchOnce(deps());
-    const row = (await ledger(late.so)).find((x) => x.milestone === "delivery_departed")!;
-    expect([row.status, row.cancel_reason]).toEqual(["skipped", "backfill"]);
-    expect(sentTo(late.phone).some((m) => m.text.includes("perjalanan"))).toBe(false);
-
+  it("not before: a delivery due tomorrow cannot be pressed, nor listed; the plate is required; pickups and cancelled DOs refused", async () => {
+    const early = await seed("dep2", plus(1));
+    await expect(depart(early.doId)).rejects.toThrow(/belum hari ini/);
+    for (const bad of ["", "   ", "truk", "12345"]) {
+      await expect(depart(early.doId, { plate: bad })).rejects.toThrow(/wajib diisi/);
+    }
+    expect(factory.normalizePlate("b1234xyz")).toBe("B 1234 XYZ");
+    expect(factory.normalizePlate("D 12 A")).toBe("D 12 A");
     const pick = await seed("dep4", today(), { pickup: true });
-    await depart(pick.doId);
+    await expect(depart(pick.doId)).rejects.toThrow(/diambil sendiri/);
     const cancelled = await seed("dep6", today());
     await db`update erp_do_header set cancel_order = 'Yes' where id = ${cancelled.doId}`;
-    await depart(cancelled.doId);
+    await expect(depart(cancelled.doId)).rejects.toThrow(/dibatalkan/);
+    const todayOne = await seed("dep8", today());
+    const late = await seed("dep9", plus(-2));
+    const fl = (await factory.factoryList(db, today())).map((x) => x.do_id);
+    expect(fl).toContain(todayOne.doId);
+    expect(fl).toContain(late.doId); // a truck leaving a day or two late can still be confirmed
+    expect(fl).not.toContain(early.doId);
+    expect(fl).not.toContain(pick.doId);
+    expect(fl).not.toContain(cancelled.doId);
     const [n] = await db<{ n: number }[]>`
-      select count(*)::int as n from order_events where event_type = 'do.departed' and so_no in (${pick.so}, ${cancelled.so})`;
+      select count(*)::int as n from order_events where event_type = 'do.departed' and so_no in (${early.so}, ${pick.so}, ${cancelled.so})`;
     expect(n!.n).toBe(0);
   });
 
-  it("only the driver filled is enough; the XTable source can be switched off (recorded as skipped)", async () => {
+  it("undo within the 2-minute hold cancels the message and can be pressed again; after sending it cannot be undone", async () => {
     const o = await seed("dep7", today());
-    await db`update notify_settings set depart_from_xtable = false where id = 1`;
-    await depart(o.doId, { vehicle: null, driver: "Pak Udin" });
     await disp.dispatchOnce(deps());
-    const row = (await ledger(o.so)).find((x) => x.milestone === "delivery_departed")!;
-    expect([row.status, row.cancel_reason]).toEqual(["skipped", "source_off"]);
+    const held = deps({ holds: { delivery_departed: 2 } });
+    const first = await depart(o.doId, { plate: "B 1 X" });
+    await disp.dispatchOnce(held);
+    expect(sentTo(o.phone)).toHaveLength(1); // still in the hold
+    await factory.undoSent(db, first.departureId, "Pak Gudang", new Date());
+    const undone = (await ledger(o.so)).filter((x) => x.milestone === "delivery_departed");
+    expect(undone.map((x) => [x.status, x.cancel_reason])).toEqual([["cancelled", "undone"]]);
+    expect((await marks.listDispatch(db, today())).find((x) => x.do_id === o.doId)).toMatchObject({ departed_on: null });
+    await expect(factory.undoSent(db, first.departureId, "x", new Date())).rejects.toThrow(/sudah dibatalkan/);
+
+    await depart(o.doId, { plate: "B 9012 KCN", driver: null }); // the right truck
+    await disp.planEvents(held);
+    const later = new Date(Date.now() + 3 * 60_000);
+    await disp.dispatchOnce(deps({ holds: { delivery_departed: 2 }, now: () => later }));
+    const msgs = sentTo(o.phone).filter((m) => m.text.includes("perjalanan"));
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]!.text).toContain("No. polisi truk: B 9012 KCN");
+    expect(msgs[0]!.text).not.toContain("Sopir");
+    const live = (await factory.factoryList(db, today())).find((x) => x.do_id === o.doId)!;
+    await expect(factory.undoSent(db, live.departure_id!, "x", new Date())).rejects.toThrow(/sudah terkirim/);
   });
 
-  it("a departure still waiting at the end of its day is dropped, not sent tomorrow", async () => {
+  it("an XTable vehicle / driver edit no longer sends anything (recorded, not sent)", async () => {
+    const o = await seed("dep10", today());
+    await db`update erp_do_header set no_kendaraan = 'B 5 Q', driver = 'Pak X', erp_updated_at = now() + interval '7 hours' where id = ${o.doId}`;
+    await store.deriveForTouched(db, { ...lane.emptyTouched(), do_header: [o.doId] });
+    // A leftover XTable-sourced event from before §22 is recorded, never sent.
+    await store.insertEvents(db, [{
+      event_key: `do.departed:${o.doId}`, event_type: "do.departed", so_no: o.so, subject_ref: o.sjNo,
+      occurred_at: new Date(Date.now() + 7 * 3_600_000),
+      payload: { do_id: o.doId, no_sj: o.sjNo, source: "xtable", no_kendaraan: "B 5 Q", marked_on: today() },
+    }], "erp-mirror");
+    await disp.dispatchOnce(deps());
+    const rows = (await ledger(o.so)).filter((x) => x.milestone === "delivery_departed");
+    expect(rows.map((x) => [x.status, x.cancel_reason])).toEqual([["skipped", "source_retired"]]);
+    expect(sentTo(o.phone).some((m) => m.text.includes("perjalanan"))).toBe(false);
+  });
+
+  it("a press held overnight by quiet hours still goes the next morning; one older is dropped", async () => {
     const o = await seed("dep5", today());
     await disp.dispatchOnce(deps());
     await depart(o.doId);
-    await disp.planEvents(deps()); // planned today, but not sent (say, the gateway was down)
+    await disp.planEvents(deps()); // planned today, but not sent (quiet hours / gateway down)
     const tomorrow = new Date(Date.now() + 86_400_000);
     await disp.dispatchOnce(deps({ now: () => tomorrow }));
-    const row = (await ledger(o.so)).find((x) => x.milestone === "delivery_departed")!;
+    expect(sentTo(o.phone).filter((m) => m.text.includes("perjalanan"))).toHaveLength(1);
+
+    const p = await seed("dep11", today());
+    await disp.dispatchOnce(deps());
+    await depart(p.doId);
+    await disp.planEvents(deps());
+    const twoDays = new Date(Date.now() + 2 * 86_400_000);
+    await disp.dispatchOnce(deps({ now: () => twoDays, maxEventAgeHours: 100 }));
+    const row = (await ledger(p.so)).find((x) => x.milestone === "delivery_departed")!;
     expect([row.status, row.cancel_reason]).toEqual(["cancelled", "stale_departure"]);
-    expect(sentTo(o.phone)).toHaveLength(1);
+  });
+
+  it("the factory PIN: unset, wrong, right", async () => {
+    expect(await factory.checkPin(db, "1234")).toBe("unset");
+    const rec = factory.newPinRecord("482913");
+    await db`update notify_settings set factory_pin_hash = ${rec.hash}, factory_pin_salt = ${rec.salt} where id = 1`;
+    expect(await factory.checkPin(db, "1234")).toBe("wrong");
+    expect(await factory.checkPin(db, undefined)).toBe("wrong");
+    expect(await factory.checkPin(db, "482913")).toBe("ok");
   });
 
   it("08:00 notice: today's undeparted deliveries once; skipped at send time if departed, moved or on hold", async () => {
@@ -390,7 +456,7 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
     expect(n2!.n).toBe(2);
   });
 
-  it("13:00 reminder: deliveries with no departure in XTable go to Sales Admin and the warehouse, not reps, once a day", async () => {
+  it("13:00 reminder: deliveries not confirmed on /kirim go to Sales Admin and the warehouse, not reps, once a day", async () => {
     const a = await seed("rem1", today());
     const b = await seed("rem2", today());
     await depart(b.doId);
@@ -457,7 +523,7 @@ describe.skipIf(!hasDb)("dispatch marks over the real schema", async () => {
     expect(await holdOf(c.doId)).toEqual({ resolution: "do_cancelled", open: false });
   });
 
-  it("a departure is never held: the plate filled in XTable is told even with a request open", async () => {
+  it("a departure is never held: the factory's confirmation is told even with a request open", async () => {
     const o = await seed("h5", today());
     await disp.dispatchOnce(deps());
     await openHold(o, plus(2));

@@ -284,7 +284,7 @@
         <button class="btn ghost sm" id="shipReload" type="button">Muat ulang</button>
       </h2>
       <div class="body">
-        <p style="margin:0 0 6px;font-size:13px;line-height:1.5"><b>1 · Dijadwalkan</b> terkirim saat DO dibuat. <b>2 · Sedang dikirim</b> terkirim otomatis saat gudang mengisi <b>No. kendaraan / sopir</b> pada DO di XTable. Bila jadwal bergeser, ubah tanggal DO di XTable, atau tandai <b>Tunda</b> di sini.</p>
+        <p style="margin:0 0 6px;font-size:13px;line-height:1.5"><b>1 · Dijadwalkan</b> terkirim saat DO dibuat. <b>2 · Sedang dikirim</b> terkirim saat gudang menekan <b>Sudah dikirim</b> di halaman <a href="/kirim" target="_blank" rel="noopener">/kirim</a> setelah truk keluar (dengan no. polisi truk). Bila jadwal bergeser, ubah tanggal DO di XTable, atau tandai <b>Tunda</b> di sini.</p>
         <p class="muted" id="shipNote" style="margin:0"></p>
         <div class="kv" id="shipKv" style="margin-top:10px"></div>
       </div>
@@ -411,16 +411,19 @@
     <div class="card">
       <h2>Pengiriman &amp; balasan</h2>
       <div class="body" id="dlvCfg">
-        <p style="margin:0 0 6px;font-weight:700;font-size:13px">Sumber "Sedang dikirim"</p>
-        <label class="chk"><input type="checkbox" id="cfgXtable" /> Dari XTable: saat gudang mengisi No. kendaraan / sopir pada DO</label>
+        <p style="margin:0 0 6px;font-weight:700;font-size:13px">"Sedang dikirim": halaman gudang <a href="/kirim" target="_blank" rel="noopener">/kirim</a></p>
+        <div class="row">
+          <label class="fld" style="flex:0 0 220px;min-width:180px">PIN halaman gudang<input id="cfgFactoryPin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4–8 angka" maxlength="8" /><small id="cfgFactoryPinNote">Kosongkan untuk tidak mengubah.</small></label>
+        </div>
+        <p class="muted" style="margin:4px 0 8px">Gudang membuka /kirim di HP, memasukkan PIN, lalu menekan <b>Sudah dikirim</b> setelah truk keluar gerbang. Pelanggan dikabari 2 menit kemudian (bisa dibatalkan selama itu).</p>
         <div class="row" style="align-items:center">
-          <label class="chk" style="flex:1"><input type="checkbox" id="cfgMorning" /> Sementara: kabari "dijadwalkan dikirim hari ini" pada pagi hari pengiriman</label>
+          <label class="chk" style="flex:1"><input type="checkbox" id="cfgMorning" /> Pesan pagi "dijadwalkan dikirim hari ini" (biasanya mati)</label>
           <label class="fld" style="flex:0 0 120px;min-width:110px">Jam<select id="cfgMorningHour" class="sel"></select></label>
         </div>
         <p style="margin:14px 0 6px;font-weight:700;font-size:13px">Kontak</p>
         <div class="grid">
           <label class="fld">Sales Admin<input id="cfgAdmin" type="tel" inputmode="tel" autocomplete="off" placeholder="0812-…" /><small>Cadangan bila sales belum punya nomor; salinan permintaan ubah jadwal; pengingat.</small></label>
-          <label class="fld">Gudang<input id="cfgWarehouse" type="tel" inputmode="tel" autocomplete="off" placeholder="0812-…" /><small>Pengingat bila truk belum tercatat berangkat.</small></label>
+          <label class="fld">Gudang<input id="cfgWarehouse" type="tel" inputmode="tel" autocomplete="off" placeholder="0812-…" /><small>Pengingat bila surat jalan belum ditandai "Sudah dikirim".</small></label>
           <label class="fld">Eskalasi komplain (opsional)<input id="cfgEscalation" type="tel" inputmode="tel" autocomplete="off" placeholder="0812-…" /><small>Mis. supervisor sales.</small></label>
         </div>
         <p style="margin:14px 0 6px;font-weight:700;font-size:13px">Pengingat</p>
@@ -428,7 +431,7 @@
           <label class="fld" style="flex:0 0 160px;min-width:140px">Jam pengingat (WIB)<select id="remHour" class="sel"></select></label>
           <label class="fld">Nomor tambahan (opsional, pisahkan dengan koma)<input id="remNumbers" type="text" inputmode="tel" autocomplete="off" placeholder="0812-…, 0813-…" /></label>
         </div>
-        <p class="muted" style="margin:4px 0 0">Sekali sehari pada jam ini, surat jalan hari ini yang belum tercatat berangkat (dan tidak ditunda) dikirim ke Sales Admin, gudang, dan nomor tambahan. Pelanggan tidak menerima apa pun dari pengingat ini.</p>
+        <p class="muted" style="margin:4px 0 0">Sekali sehari pada jam ini, surat jalan hari ini yang belum ditandai "Sudah dikirim" (dan tidak ditunda) dikirim ke Sales Admin, gudang, dan nomor tambahan. Pelanggan tidak menerima apa pun dari pengingat ini.</p>
         <p style="margin:14px 0 6px;font-weight:700;font-size:13px">Balasan pelanggan</p>
         <div class="row" style="align-items:center">
           <label class="chk" style="flex:1"><input type="checkbox" id="cfgAgent" /> Agen memilah balasan (komplain, ubah jadwal, …) dan meneruskannya ke sales dengan ringkasan</label>
@@ -1170,13 +1173,14 @@
   function statusChip(r) {
     if (r.departed_on) {
       const truck = [r.vehicle, r.driver].filter(Boolean).join(" · ");
-      return `<span class="chip ok">2 · Sedang dikirim${truck ? " · " + esc(truck) : ""}</span>`;
+      const who = [r.departed_by, r.departed_at ? fmtTime(r.departed_at) : ""].filter(Boolean).join(", ");
+      return `<span class="chip ok">2 · Sedang dikirim${truck ? " · " + esc(truck) : ""}</span>${who ? `<span class="muted"> oleh ${esc(who)}</span>` : ""}`;
     }
     if (r.tbd) return '<span class="chip bad">Ditunda · tanggal belum pasti</span>';
-    if (r.section === "overdue") return `<span class="chip bad">Belum tercatat berangkat · ${esc(shipDay(r.eff_date))}</span>`;
+    if (r.section === "overdue") return `<span class="chip bad">Belum ditandai dikirim · ${esc(shipDay(r.eff_date))}</span>`;
     if (r.section === "upcoming") return '<span class="chip info">Besok</span>';
     if (r.last_action === "rescheduled") return `<span class="chip warn">Jadwal berubah${r.last_source === "selaras" ? " (XTable)" : ""}</span>`;
-    return '<span class="chip warn">1 · Dijadwalkan · belum berangkat</span>';
+    return '<span class="chip warn">1 · Dijadwalkan · belum ditandai dikirim</span>';
   }
 
   function shipRow(r) {
@@ -1249,14 +1253,14 @@
     $("shipKv").innerHTML = `
       <div><div class="k">Jadwal ${isToday ? "hari ini" : esc(shipDay(SHIP.date))}</div><div class="v">${today.length}</div></div>
       <div><div class="k">Sedang dikirim</div><div class="v">${today.filter((r) => r.departed_on).length}</div></div>
-      <div><div class="k">Belum berangkat</div><div class="v">${open.length}</div></div>
+      <div><div class="k">Belum ditandai dikirim</div><div class="v">${open.length}</div></div>
       <div><div class="k">Ditunda, tanggal belum pasti</div><div class="v">${tbd.length}</div></div>`;
     const st = SHIP.settings || {};
     const hh = (h) => String(h).padStart(2, "0") + ".00";
     $("shipNote").textContent = (SHIP.mode === "on" ? "Mode LIVE: pelanggan dikabari (sales mendapat salinan untuk perubahan jadwal)."
       : SHIP.mode === "shadow" ? "Mode SHADOW: contoh pesannya hanya dikirim ke sales."
       : "Mode MATI: tidak ada pesan yang dikirim.") +
-      (st.departFromXtable === false ? " \"Sedang dikirim\" dari XTable dimatikan." : "") +
+      (st.factoryPinSet ? "" : " PIN halaman gudang /kirim belum diatur (Konfigurasi).") +
       (st.morningNotice ? ` Pesan pagi "dikirim hari ini": pukul ${hh(st.morningHour)}.` : "") +
       (st.remindHour >= 0 ? ` Pengingat yang belum berangkat: pukul ${hh(st.remindHour)} WIB.` : " Pengingat dimatikan.") +
       " Pengambilan sendiri (di Ambil) tidak masuk daftar ini.";
@@ -1266,7 +1270,7 @@
     const card = (title, list) => !list.length ? "" : `<div class="card"><h2>${title} <span class="muted">(${list.length})</span></h2>
       <div>${list.map(shipRow).join("")}</div></div>`;
     const html = card(isToday ? "Jadwal hari ini" : `Jadwal ${esc(shipDay(SHIP.date))}`, today) +
-      card("Belum tercatat berangkat, hari sebelumnya", overdue) +
+      card("Belum ditandai dikirim, hari sebelumnya", overdue) +
       card("Ditunda, tanggal belum pasti", tbd) +
       card("Besok (bisa ditunda dari sekarang)", up);
     $("shipLists").innerHTML = html || `<div class="card"><div class="empty">Tidak ada surat jalan untuk ${esc(shipDay(SHIP.date))}.</div></div>`;
@@ -1306,7 +1310,8 @@
       const st = (await api("/api/notify/dispatch")).settings;
       $("remHour").value = String(st.remindHour);
       $("remNumbers").value = st.remindNumbers.map(localNo).join(", ");
-      $("cfgXtable").checked = st.departFromXtable;
+      $("cfgFactoryPin").value = "";
+      $("cfgFactoryPinNote").textContent = st.factoryPinSet ? "Sudah diatur. Isi untuk mengganti, kosongkan untuk tidak mengubah." : "Belum diatur: gudang belum bisa membuka /kirim.";
       $("cfgMorning").checked = st.morningNotice;
       $("cfgMorningHour").value = String(st.morningHour);
       $("cfgAdmin").value = st.salesAdminNumber ? localNo(st.salesAdminNumber) : "";
@@ -1323,10 +1328,12 @@
     const remindNumbers = $("remNumbers").value.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
     const body = {
       remindHour: Number($("remHour").value), remindNumbers,
-      departFromXtable: $("cfgXtable").checked, morningNotice: $("cfgMorning").checked, morningHour: Number($("cfgMorningHour").value),
+      morningNotice: $("cfgMorning").checked, morningHour: Number($("cfgMorningHour").value),
       salesAdminNumber: $("cfgAdmin").value, warehouseNumber: $("cfgWarehouse").value, escalationNumber: $("cfgEscalation").value,
       replyAgent: $("cfgAgent").checked, replyDebounceS: Number($("cfgDebounce").value || 90),
     };
+    const pin = $("cfgFactoryPin").value.trim();
+    if (pin) body.factoryPin = pin;
     try {
       await api("/api/notify/dispatch/settings", { method: "PUT", body: JSON.stringify(body) });
       toast("Pengaturan disimpan.");

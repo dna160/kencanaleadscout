@@ -1,11 +1,11 @@
 /**
- * Kabar Pesanan — the Pengiriman tab: schedule changes (PRD §20, §21.3, §21.5).
+ * Kabar Pesanan — the Pengiriman tab: schedule changes (PRD §20, §21.5, §22).
  *
- * "Sedang dikirim" comes from XTable since 2026-11-23: the warehouse fills the
- * vehicle / driver on the DO as the truck leaves (events/derive.ts,
- * do.departed). The staff "Berangkat" button of §20 is gone; departures it
- * recorded before then stay as history (`departed_on`, marks with action
- * 'departed'). What staff still mark here is a change of date:
+ * "Sedang dikirim" comes from the factory's "Sudah dikirim" button on /kirim
+ * since 2026-12-04 (notify/factory.ts, notify_departures). The staff
+ * "Berangkat" button of §20 and the XTable fields of §21.3 no longer send it;
+ * departures they recorded stay as history. What staff still mark here is a
+ * change of date:
  *
  *   Tunda                 → do.rescheduled → delivery_changed ("tertunda", new date or TBD)
  *   Selaras edits sj_date → do.rescheduled (source selaras), same message
@@ -24,9 +24,9 @@ type AnySql = Sql | any;
 
 const SENT = ["sent", "queued", "stubbed"];
 
-/** The truck has left according to XTable (PRD §21.3), on an erp_do_header row. */
+/** The truck has left: the factory confirmed it on /kirim (PRD §22), on an erp_do_header row. */
 export const DEPARTED_SQL =
-  "coalesce(nullif(trim(no_kendaraan), ''), nullif(trim(driver), '')) is not null or delivery_date is not null";
+  "exists (select 1 from notify_departures x where x.do_id = erp_do_header.id and x.undone_at is null)";
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
 export class DispatchError extends Error {
@@ -82,8 +82,8 @@ const STATE_COLS = `do_id, so_no, to_char(sched_date, 'YYYY-MM-DD') as sched_dat
 export async function markDispatch(db: AnySql, input: MarkInput): Promise<MarkResult> {
   const { doId, action, source, now } = input;
   const today = wibDate(now);
-  // "Berangkat" was a staff mark until 2026-11-23; departure now comes from XTable (§21.3).
-  if (action !== "rescheduled") throw new DispatchError("Tanda Berangkat sudah tidak dipakai: isi No. kendaraan / sopir di XTable.");
+  // Departure is pressed by the factory on /kirim (§22), not marked here.
+  if (action !== "rescheduled") throw new DispatchError("Tanda Berangkat ditekan oleh gudang di halaman /kirim setelah truk keluar.");
   if (input.toDate != null && !ISO.test(input.toDate)) {
     throw new DispatchError("Tanggal baru harus berformat YYYY-MM-DD.");
   }
@@ -282,6 +282,9 @@ export interface DispatchRow {
   departed_on: string | null;
   vehicle: string | null;
   driver: string | null;
+  /** Who pressed "Sudah dikirim" on /kirim, and when (PRD §22). */
+  departed_by: string | null;
+  departed_at: Date | null;
   dep_status: string | null;
   dep_reason: string | null;
   /** An open customer request to move this delivery (PRD §21.5). */
@@ -310,17 +313,12 @@ export async function listDispatch(db: AnySql, date: string): Promise<DispatchRo
       select d.id as do_id, d.no_sj, d.so_no, d.sj_date,
              coalesce(s.tbd, false) as tbd,
              case when s.do_id is null then d.sj_date when s.tbd then null else s.sched_date end as eff_date,
-             -- XTable departure (§21.3): the WIB day the fields were seen (mirror stamps are WIB digits).
-             coalesce(s.departed_on,
-                      case when coalesce(nullif(trim(d.no_kendaraan), ''), nullif(trim(d.driver), '')) is not null
-                                or d.delivery_date is not null
-                           then coalesce(dep.seen_on, (d.erp_updated_at at time zone 'UTC')::date) end) as departed_on,
-             nullif(trim(d.no_kendaraan), '') as vehicle, nullif(trim(d.driver), '') as driver,
+             -- Confirmed by the factory on /kirim (PRD §22).
+             s.departed_on, s.departed_plate as vehicle, s.departed_driver as driver,
+             s.departed_by, s.departed_at,
              s.last_mark_id
         from erp_do_header d
-        left join lateral (
-          select (e.payload->>'marked_on')::date as seen_on from order_events e
-           where e.event_key = 'do.departed:' || d.id) dep on true
+
         left join notify_dispatch s on s.do_id = d.id
        where d.deleted_at is null and lower(coalesce(d.cancel_order, '')) <> 'yes'
          and coalesce(d.cara_kirim, '') !~* 'ambil'
@@ -337,7 +335,7 @@ export async function listDispatch(db: AnySql, date: string): Promise<DispatchRo
     select sec.do_id, sec.no_sj, sec.so_no, h.customer_name_text as customer, h.alamat_kirim as address,
            h.sales_name_text as sales, to_char(sec.sj_date, 'YYYY-MM-DD') as sj_date,
            to_char(sec.eff_date, 'YYYY-MM-DD') as eff_date, sec.tbd,
-           to_char(sec.departed_on, 'YYYY-MM-DD') as departed_on, sec.vehicle, sec.driver, sec.section,
+           to_char(sec.departed_on, 'YYYY-MM-DD') as departed_on, sec.vehicle, sec.driver, sec.departed_by, sec.departed_at, sec.section,
            dmsg.status as dep_status, dmsg.cancel_reason as dep_reason,
            m.action as last_action, m.source as last_source, to_char(m.to_date, 'YYYY-MM-DD') as last_to,
            m.marked_by as last_by, m.marked_at as last_at, (m.event_id is not null) as last_has_event,
@@ -370,7 +368,7 @@ export async function listDispatch(db: AnySql, date: string): Promise<DispatchRo
   `;
 }
 
-/** Today's deliveries with no departure in XTable and no Tunda: what the 13:00 reminder lists. */
+/** Today's deliveries the factory has not confirmed as sent (and not delayed): what the 13:00 reminder lists. */
 export interface UnmarkedRow {
   do_id: string;
   no_sj: string | null;
@@ -392,7 +390,6 @@ export async function unmarkedToday(db: AnySql, today: string): Promise<Unmarked
        and coalesce(d.cara_kirim, '') !~* 'ambil' and d.so_no is not null
        and (case when s.do_id is null then d.sj_date when s.tbd then null else s.sched_date end) = ${today}::date
        and s.departed_on is null
-       and coalesce(nullif(trim(d.no_kendaraan), ''), nullif(trim(d.driver), '')) is null and d.delivery_date is null
      order by h.customer_name_text, d.no_sj
   `;
 }

@@ -253,8 +253,7 @@ export async function openOrders(db: AnySql, phone: string, soNo: string | null,
     const dos = await db<{ id: string; no_sj: string | null; eff: string | null; departed: boolean; pickup: boolean }[]>`
       select d.id, d.no_sj,
              to_char(case when s.do_id is null then d.sj_date when s.tbd then null else s.sched_date end, 'YYYY-MM-DD') as eff,
-             (s.departed_on is not null or coalesce(nullif(trim(d.no_kendaraan), ''), nullif(trim(d.driver), '')) is not null
-               or d.delivery_date is not null) as departed,
+             (s.departed_on is not null) as departed,
              coalesce(d.cara_kirim, '') ~* 'ambil' as pickup
         from erp_do_header d left join notify_dispatch s on s.do_id = d.id
        where d.so_no = ${s.so_no} and d.deleted_at is null and lower(coalesce(d.cancel_order, '')) <> 'yes'

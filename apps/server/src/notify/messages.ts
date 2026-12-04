@@ -138,7 +138,7 @@ export interface RenderOptions {
    * this DO, so the message gives the full delivery details instead.
    */
   change?: { from: string | null; to: string | null; told: boolean };
-  /** delivery_departed: what the warehouse filled in XTable (PRD §21.3); each shown only if filled. */
+  /** delivery_departed: the truck the factory confirmed on /kirim (PRD §22); plate always, driver if given. */
   departure?: { vehicle: string | null; driver: string | null };
 }
 
@@ -216,7 +216,7 @@ export function renderCustomerMessage(m: Milestone, ctx: OrderContext, opts: Ren
     parts.push(`Pesanan *${ctx.soNo}* sedang dalam perjalanan ke alamat Anda.`);
     const lines = [`No. surat jalan: ${d.sjNo}`];
     const truck = [
-      opts.departure?.vehicle ? `Kendaraan: ${opts.departure.vehicle}` : null,
+      opts.departure?.vehicle ? `No. polisi truk: ${opts.departure.vehicle}` : null,
       opts.departure?.driver ? `Sopir: ${opts.departure.driver}` : null,
     ].filter(Boolean).join(" · ");
     if (truck) lines.push(truck);
@@ -307,7 +307,7 @@ export const MILESTONE_INFO: Record<
     label: "Dikirim hari ini (08:00)",
     labelEn: "Delivery today (interim)",
     trigger:
-      "At 08:00 WIB on the delivery day, for every live 'di Antar' DO due today that has not departed yet. The interim until the warehouse fills the vehicle / driver in XTable (PRD §21.3). Switch in Konfigurasi → Sumber 'Sedang dikirim'.",
+      "Off by default since 2026-12-04 (PRD §22): the factory's 'Sudah dikirim' button replaced it. When switched on: at 08:00 WIB on the delivery day, for every live 'di Antar' DO due today that has not departed yet.",
     hold: "None. Re-checked at send time: skipped if the DO is cancelled, its date moved, it already departed, or a reschedule request is open.",
     coverage: "Deliveries due today. Never says the truck has left.",
     notes: "No rep CC.",
@@ -317,11 +317,11 @@ export const MILESTONE_INFO: Record<
     label: "2 · Sedang dikirim",
     labelEn: "Goods dispatched",
     trigger:
-      "In XTable, the warehouse fills no_kendaraan, driver or delivery_date on a live 'di Antar' DO (tbl_1082) as the truck leaves. Once per DO. The ERP had no other departure signal (PRD §21.3).",
-    hold: "None. Filled after the delivery day = recorded, not sent; a message still waiting at the end of its day is dropped.",
+      "At the factory, after the truck has left the gate, someone presses 'Sudah dikirim' on the surat jalan at /kirim and types the plate number (PRD §22). Only deliveries due today or earlier can be pressed. Nothing else sends it (the XTable fields of §21.3 no longer do).",
+    hold: "2 minutes (NOTIFY_HOLD_DEPARTED_MIN), so a wrong tap can be undone on /kirim. A message not sent by the end of the day after the press is dropped.",
     coverage: "Deliveries (cara_kirim 'di Antar'). Pickups never get it.",
     notes:
-      "Shows the vehicle and driver when filled. No rep CC. An unfilled delivery never messages the customer: Sales Admin and the warehouse get a 13:00 reminder instead.",
+      "Shows the plate number, and the driver when given. No rep CC. A delivery nobody confirmed never messages the customer: Sales Admin and the warehouse get a 13:00 reminder instead.",
   },
   delivery_changed: {
     step: 5,
@@ -386,7 +386,7 @@ export function renderDoCancelledNotice(soNo: string, sjNo: string, customerName
   ].join("\n\n");
 }
 
-/** To Sales Admin / the warehouse: today's surat jalan with no departure recorded in XTable. */
+/** To Sales Admin / the warehouse: today's surat jalan not yet confirmed "Sudah dikirim" on /kirim. */
 export function renderDispatchReminder(
   dateIso: string,
   rows: { sjNo: string; soNo: string; customer: string }[],
@@ -397,9 +397,9 @@ export function renderDispatchReminder(
   if (rows.length > max) lines.push(`• dan ${rows.length - max} lainnya`);
   return [
     `${shadow ? "[SHADOW] " : ""}⏰ *Kabar Pesanan* — Pengiriman belum tercatat berangkat`,
-    `Surat jalan berikut dijadwalkan dikirim hari ini (${formatDateId(dateIso)}), tetapi No. kendaraan / sopir belum diisi di XTable:`,
+    `Surat jalan berikut dijadwalkan dikirim hari ini (${formatDateId(dateIso)}), tetapi belum ditandai "Sudah dikirim" oleh gudang:`,
     lines.join("\n"),
-    "Pelanggan belum menerima kabar \"sedang dikirim\". Bila truk sudah berangkat, mohon isi No. kendaraan dan sopir pada DO di XTable. Bila jadwalnya bergeser, ubah tanggal DO di XTable atau tandai Tunda di LeadScout › Kabar Pesanan › Pengiriman.",
+    "Pelanggan belum menerima kabar \"sedang dikirim\". Bila truk sudah keluar, mohon tekan \"Sudah dikirim\" di halaman LeadScout /kirim dan isi no. polisi truk. Bila jadwalnya bergeser, ubah tanggal DO di XTable atau tandai Tunda di LeadScout › Kabar Pesanan › Pengiriman.",
   ].join("\n\n");
 }
 

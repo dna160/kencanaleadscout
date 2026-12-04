@@ -519,6 +519,8 @@ export const config = {
     holdMinutes: {
       so_received: intOrZero("NOTIFY_HOLD_MV1_MIN", 10),
       delivery_scheduled: intOrZero("NOTIFY_HOLD_MV3_MIN", 0),
+      // PRD §22: the factory can undo a wrong "Sudah dikirim" tap within this window.
+      delivery_departed: intOrZero("NOTIFY_HOLD_DEPARTED_MIN", 2),
     },
     /** Customer messages per phone per WIB day; the rest wait for the next day. */
     dailyCapPerPhone: int("NOTIFY_DAILY_CAP_PER_PHONE", 3),

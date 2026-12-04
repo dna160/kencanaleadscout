@@ -210,7 +210,8 @@ export async function runNotifyMigrations(db: Sql): Promise<void> {
   await db`alter table notify_settings add column if not exists dispatch_remind_numbers text[] not null default '{}'`;
   await db`alter table notify_settings add column if not exists dispatch_reminded_on    date`;
 
-  // PRD §21.3: "sedang dikirim" from XTable, and the 08:00 interim notice.
+  // PRD §21.3: "sedang dikirim" from XTable, and the 08:00 interim notice
+  // (depart_from_xtable is unused since §22; the column stays for history).
   await db`alter table notify_settings add column if not exists depart_from_xtable    boolean not null default true`;
   await db`alter table notify_settings add column if not exists depart_morning_notice boolean not null default true`;
   await db`alter table notify_settings add column if not exists morning_notice_hour   int not null default 8`;
@@ -270,4 +271,33 @@ export async function runNotifyMigrations(db: Sql): Promise<void> {
   await db`create index if not exists notify_reply_cases_phone_idx on notify_reply_cases (phone_e164, created_at desc)`;
   await db`alter table notify_inbound add column if not exists case_id          bigint`;
   await db`alter table notify_inbound add column if not exists agent_claimed_at timestamptz`;
+
+  // PRD §22 (2026-12-04): the factory confirms each delivery AFTER the truck
+  // has left, on its own page (/kirim), with the plate number. One row per
+  // press; an undone press (within the hold) keeps its row with undone_at.
+  await db`
+    create table if not exists notify_departures (
+      id         bigserial primary key,
+      do_id      text not null,
+      so_no      text,
+      no_sj      text,
+      plate      text not null,
+      driver     text,
+      by_name    text,
+      departed_at timestamptz not null default now(),
+      event_id   bigint,
+      undone_at  timestamptz,
+      undone_by  text
+    )
+  `;
+  await db`create unique index if not exists notify_departures_live_idx on notify_departures (do_id) where undone_at is null`;
+  await db`alter table notify_dispatch add column if not exists departed_at     timestamptz`;
+  await db`alter table notify_dispatch add column if not exists departed_plate  text`;
+  await db`alter table notify_dispatch add column if not exists departed_driver text`;
+  await db`alter table notify_dispatch add column if not exists departed_by     text`;
+  // The /kirim page's PIN, stored as a salted SHA-256 (never the PIN itself).
+  await db`alter table notify_settings add column if not exists factory_pin_hash text`;
+  await db`alter table notify_settings add column if not exists factory_pin_salt text`;
+  // The 08:00 "dikirim hari ini" stopgap is off now that the factory confirms departures.
+  await db`alter table notify_settings alter column depart_morning_notice set default false`;
 }

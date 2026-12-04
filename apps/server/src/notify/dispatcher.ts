@@ -33,6 +33,7 @@ import { getChannel, type Channel, type SendResult } from "./channel.js";
 import { loadDo, loadHeader, loadLiveOrder, loadRep, localDisplay } from "./context.js";
 import { unmarkedToday, type UnmarkedRow } from "./dispatch.js";
 import {
+  addDaysIso,
   isMilestone,
   MILESTONES,
   renderCustomerMessage,
@@ -167,8 +168,8 @@ export async function planEvents(deps: DispatchDeps, limit = 500): Promise<numbe
   const lmode = ledgerMode(mode);
   const [s] = await db<{ planned_event_id: string }[]>`select planned_event_id::text from notify_settings where id = 1`;
   const after = Number(s?.planned_event_id ?? 0);
-  const [sw] = await db<{ milestones_enabled: Record<string, boolean>; depart_from_xtable: boolean }[]>`
-    select milestones_enabled, depart_from_xtable from notify_settings where id = 1`;
+  const [sw] = await db<{ milestones_enabled: Record<string, boolean> }[]>`
+    select milestones_enabled from notify_settings where id = 1`;
   const enabled = (m: string) => sw?.milestones_enabled?.[m] !== false;
   const events = await db<EventRow[]>`
     select id::text, event_type, so_no, subject_ref, occurred_at, payload
@@ -190,25 +191,25 @@ export async function planEvents(deps: DispatchDeps, limit = 500): Promise<numbe
     // Step 3 is one message per surat jalan; a dispatch mark is one per mark
     // (a DO can be delayed twice), and the dispatcher sends only the latest.
     const markId = e.payload["mark_id"] != null ? String(e.payload["mark_id"]) : null;
-    const subject = doId ? (markId ? `${doId}:m${markId}` : doId) : e.so_no;
+    // A factory departure is one message per press (an undone press, re-pressed, is a new one).
+    const departureId = e.payload["departure_id"] != null ? String(e.payload["departure_id"]) : null;
+    const subject = doId ? (markId ? `${doId}:m${markId}` : departureId ? `${doId}:d${departureId}` : doId) : e.so_no;
     if (!subject) continue;
 
     const age = erpAgeHours(e.occurred_at, now);
     // A step switched off on /notify is recorded as skipped (audit), never sent.
     const off = !enabled(milestone);
-    // "Sedang dikirim" from XTable (PRD §21.3): a field filled after the
-    // delivery day is a backfill, and the source can be switched off.
-    const xtable = e.payload["source"] === "xtable";
-    const backfill = xtable && e.payload["backfill"] === true;
-    const sourceOff = xtable && sw?.depart_from_xtable === false;
-    const stale = off || backfill || sourceOff || (age !== null && age > deps.maxEventAgeHours);
+    // "Sedang dikirim" comes only from the factory's /kirim button (PRD §22);
+    // departure events of any other source (XTable, §21.3, retired) are recorded, not sent.
+    const retired = milestone === "delivery_departed" && e.payload["source"] !== "factory";
+    const stale = off || retired || (age !== null && age > deps.maxEventAgeHours);
     const due = new Date(now.getTime() + holdFor(milestone, deps.holds) * 60_000);
     const base = { milestone, so_no: e.so_no, event_id: eid, subject_ref: doId, meta: doId ? e.payload : {} };
     rows.push({
       ...base,
       recipient_role: "customer",
       status: stale ? "skipped" : "pending",
-      cancel_reason: off ? "milestone_off" : backfill ? "backfill" : sourceOff ? "source_off" : stale ? "stale_event" : null,
+      cancel_reason: off ? "milestone_off" : retired ? "source_retired" : stale ? "stale_event" : null,
       idempotency_key: outboxKey(mode, milestone, subject, "customer"),
       due_at: due,
     });
@@ -435,7 +436,7 @@ async function processCustomer(deps: DispatchDeps, row: LedgerRow): Promise<void
     const [ds] = await db<{ last_mark_id: string | null }[]>`
       select last_mark_id::text from notify_dispatch where do_id = ${row.subject_ref}`;
     const markId = row.meta["mark_id"] != null ? String(row.meta["mark_id"]) : null;
-    const xtable = row.meta["source"] === "xtable";
+    const factory = row.meta["source"] === "factory";
     if (m === "delivery_scheduled") {
       if (ds?.last_mark_id) return finish(deps, row, { status: "cancelled", cancel_reason: "superseded" });
       // PRD §21.5: the customer asked to move this delivery; the schedule waits for the answer.
@@ -461,13 +462,20 @@ async function processCustomer(deps: DispatchDeps, row: LedgerRow): Promise<void
       const why = await morningNoticeBlocked(db, row, wibDate(deps.now()));
       if (why) return finish(deps, row, { status: "cancelled", cancel_reason: why });
     } else {
-      // A staff mark is sent only while it is the DO's latest; an XTable
-      // departure is a fact about the truck, never replaced by a mark.
-      if (!xtable && (!markId || ds?.last_mark_id !== markId)) {
+      if (factory) {
+        // The factory's press still stands (not undone within the hold, PRD §22).
+        const [dep] = await db<{ undone: boolean }[]>`
+          select undone_at is not null as undone from notify_departures where id = ${String(row.meta["departure_id"] ?? "0")}`;
+        if (!dep || dep.undone) return finish(deps, row, { status: "cancelled", cancel_reason: "undone" });
+      } else if (!markId || ds?.last_mark_id !== markId) {
+        // A staff mark is sent only while it is the DO's latest.
         return finish(deps, row, { status: "cancelled", cancel_reason: "superseded" });
       }
       const today = wibDate(deps.now());
-      if (m === "delivery_departed" && row.meta["marked_on"] !== today) {
+      // "Sedang dalam perjalanan" is still true the morning after a late-evening
+      // departure (held by quiet hours), not later.
+      const marked = String(row.meta["marked_on"] ?? "");
+      if (m === "delivery_departed" && marked !== today && addDaysIso(marked, 1) !== today) {
         return finish(deps, row, { status: "cancelled", cancel_reason: "stale_departure" });
       }
       const to = (row.meta["to"] as string | null) ?? null;
@@ -651,7 +659,6 @@ export async function planMorningNotices(deps: DispatchDeps): Promise<number> {
        and coalesce(d.cara_kirim, '') !~* 'ambil' and d.so_no is not null
        and (case when s.do_id is null then d.sj_date when s.tbd then null else s.sched_date end) = ${today}::date
        and s.departed_on is null
-       and coalesce(nullif(trim(d.no_kendaraan), ''), nullif(trim(d.driver), '')) is null and d.delivery_date is null
   `;
   if (!dos.length) return 0;
   const lmode = ledgerMode(mode);
@@ -681,8 +688,7 @@ async function morningNoticeBlocked(db: AnySql, row: LedgerRow, today: string): 
   if (row.meta["date"] !== today) return "stale_event";
   const [d] = await db<{ eff: string | null; departed: boolean; held: boolean; told_departed: boolean }[]>`
     select to_char(case when s.do_id is null then h.sj_date when s.tbd then null else s.sched_date end, 'YYYY-MM-DD') as eff,
-           (s.departed_on is not null or coalesce(nullif(trim(h.no_kendaraan), ''), nullif(trim(h.driver), '')) is not null
-             or h.delivery_date is not null) as departed,
+           (s.departed_on is not null) as departed,
            exists (select 1 from notify_do_holds o where o.do_id = h.id and o.resolved_at is null) as held,
            exists (select 1 from notify_ledger l where l.subject_ref = h.id and l.milestone = 'delivery_departed'
                     and l.status not in ('cancelled', 'skipped')) as told_departed

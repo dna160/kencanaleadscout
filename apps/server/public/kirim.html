@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<title>Kirim · Gudang</title>
+<style>
+  :root{
+    --bg:#f2f4f7; --card:#fff; --ink:#17233b; --ink-2:#475569; --muted:#6b7280; --line:#e5e7eb;
+    --go:#157a46; --go-ink:#fff; --red:#9b2226; --warn-bg:#fef3c7; --warn-ink:#7a4f08;
+    --ok-bg:#dcfce7; --ok-ink:#15803d; --neg-bg:#fee2e2; --neg-ink:#b91c1c; --focus:#1d4ed8;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font-family:var(--sans);background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;padding-bottom:40px}
+  header{position:sticky;top:0;z-index:10;background:var(--ink);color:#fff;padding:12px 16px}
+  header .row{display:flex;justify-content:space-between;align-items:center;gap:10px;max-width:640px;margin:0 auto}
+  header h1{font-size:18px;margin:0}
+  header .sub{font-size:12px;color:#c7cfde;margin-top:2px}
+  header button{font:inherit;font-size:13px;background:none;border:1px solid #475569;color:#fff;border-radius:8px;padding:6px 10px;min-height:36px}
+  .wrap{max-width:640px;margin:0 auto;padding:14px 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  label{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+  input[type=text],input[type=password],input[type=search]{font:inherit;font-size:18px;width:100%;padding:12px 14px;border:1px solid #cbd5e1;border-radius:10px;min-height:50px;background:#fff;color:var(--ink)}
+  input:focus-visible,button:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+  .btn{font:inherit;font-weight:700;font-size:17px;border:none;border-radius:12px;padding:14px 16px;min-height:54px;width:100%;cursor:pointer}
+  .btn.go{background:var(--go);color:var(--go-ink)}
+  .btn.ghost{background:#fff;color:var(--ink);border:1px solid #cbd5e1}
+  .btn.undo{background:#fff;color:var(--neg-ink);border:1px solid #fecaca;font-size:15px;min-height:44px;padding:8px 12px;width:auto}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .muted{color:var(--muted);font-size:13px}
+  .err{background:var(--neg-bg);color:var(--neg-ink);border-radius:10px;padding:10px 12px;font-size:14px;margin-top:10px}
+  .note{background:var(--warn-bg);color:var(--warn-ink);border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.45;margin-bottom:12px}
+  h2{font-size:15px;margin:18px 0 8px;color:var(--ink-2)}
+  .do .sj{font-weight:800;font-size:16px;word-break:break-word}
+  .do .cust{font-size:15px;margin-top:4px;font-weight:600}
+  .do .addr{font-size:13px;color:var(--ink-2);margin-top:2px;line-height:1.4}
+  .do .meta{font-size:12px;color:var(--muted);margin-top:6px}
+  .do .late{color:var(--neg-ink);font-weight:700}
+  .do .act{margin-top:12px}
+  .done{border-color:#bbf7d0;background:#f6fef8}
+  .chip{display:inline-block;font-size:13px;font-weight:700;border-radius:999px;padding:4px 10px;background:var(--ok-bg);color:var(--ok-ink)}
+  .chip.wait{background:var(--warn-bg);color:var(--warn-ink)}
+  .chip.off{background:#e5e7eb;color:#374151}
+  .donerow{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+  .empty{text-align:center;color:var(--muted);padding:26px 10px;font-size:14px}
+  dialog{border:none;border-radius:16px;padding:0;width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 24px)}
+  dialog::backdrop{background:rgba(15,23,42,.55)}
+  .dlg{padding:18px}
+  .dlg h3{margin:0 0 4px;font-size:18px}
+  .dlg .fld{margin-top:14px}
+  .gate{display:flex;gap:10px;align-items:flex-start;margin-top:16px;padding:12px;border:2px solid #fde68a;background:#fffbeb;border-radius:12px;font-size:16px;font-weight:700;line-height:1.35;cursor:pointer}
+  .gate input{width:26px;height:26px;flex:0 0 26px;margin:0}
+  .dlg .btns{display:grid;grid-template-columns:1fr 1.4fr;gap:10px;margin-top:16px}
+  .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 16px;border-radius:12px;font-size:14px;max-width:calc(100vw - 32px);z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+  [hidden]{display:none !important}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <div><h1>Konfirmasi Kirim</h1><div class="sub" id="hdrSub">Gudang · Kabar Pesanan</div></div>
+    <button id="lockBtn" type="button" hidden>Kunci</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- PIN -->
+  <section id="pinView" class="card" hidden>
+    <form id="pinForm">
+      <label for="pin">PIN gudang</label>
+      <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required />
+      <div style="margin-top:12px"><button class="btn go" type="submit">Masuk</button></div>
+      <div class="err" id="pinErr" hidden></div>
+    </form>
+  </section>
+
+  <!-- List -->
+  <section id="listView" hidden>
+    <div class="note"><b>Tekan "Sudah dikirim" hanya setelah truk keluar gerbang.</b> Pelanggan dikabari lewat WhatsApp 2 menit kemudian bahwa pesanannya sedang dalam perjalanan, dengan no. polisi truk. Salah tekan? Batalkan dalam 2 menit itu.</div>
+    <div class="card">
+      <label for="who">Nama Anda</label>
+      <input id="who" type="text" autocomplete="name" placeholder="mis. Budi" maxlength="60" />
+      <div style="margin-top:10px"><input id="q" type="search" placeholder="Cari surat jalan, SO, pelanggan…" aria-label="Cari" /></div>
+      <div class="muted" id="modeNote" style="margin-top:8px"></div>
+    </div>
+    <div id="lists"><div class="empty">Memuat…</div></div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <form class="dlg" id="sentForm" method="dialog">
+    <h3>Sudah dikirim?</h3>
+    <div class="muted" id="dlgWhat"></div>
+    <div class="fld">
+      <label for="plate">No. polisi truk (wajib)</label>
+      <input id="plate" type="text" autocomplete="off" autocapitalize="characters" placeholder="B 9012 KCN" maxlength="14" required />
+    </div>
+    <div class="fld">
+      <label for="driver">Nama sopir (opsional)</label>
+      <input id="driver" type="text" autocomplete="off" maxlength="60" />
+    </div>
+    <label class="gate"><input id="gateChk" type="checkbox" /> Truk sudah keluar gerbang, membawa barang surat jalan ini.</label>
+    <div class="err" id="dlgErr" hidden></div>
+    <div class="btns">
+      <button class="btn ghost" type="button" id="dlgCancel">Batal</button>
+      <button class="btn go" type="submit" id="dlgOk" disabled>Ya, sudah dikirim</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* private mode */ } },
+  };
+  const HARI = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+  const day = (iso) => { if (!iso) return "–"; const d = new Date(iso + "T00:00:00Z"); return `${HARI[d.getUTCDay()]}, ${d.getUTCDate()} ${BULAN[d.getUTCMonth()]}`; };
+  const clock = (v) => v ? new Date(v).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" }) : "";
+  const daysBetween = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
+
+  let pin = store.get("kirim.pin") || "";
+  let DATA = null;
+  let current = null;
+  let timer = null;
+
+  function toast(t) {
+    const el = $("toast"); el.textContent = t; el.hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, 4000);
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { ...opts, headers: { "content-type": "application/json", "x-kirim-pin": pin, ...(opts.headers || {}) } });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(body.error || `Gagal (${res.status})`); e.status = res.status; throw e; }
+    return body;
+  }
+
+  function showPin(msg) {
+    clearTimeout(timer);
+    $("listView").hidden = true; $("lockBtn").hidden = true; $("pinView").hidden = false;
+    $("pinErr").hidden = !msg; $("pinErr").textContent = msg || "";
+    $("pin").value = ""; $("pin").focus();
+  }
+
+  async function load() {
+    clearTimeout(timer);
+    try {
+      DATA = await api("/api/kirim/today");
+      $("pinView").hidden = true; $("listView").hidden = false; $("lockBtn").hidden = false;
+      render();
+    } catch (e) {
+      if (e.status === 401 || e.status === 403 || e.status === 429) { pin = ""; store.set("kirim.pin", null); showPin(e.message); return; }
+      $("lists").innerHTML = `<div class="card"><div class="empty">Gagal memuat: ${esc(e.message)}</div></div>`;
+    }
+    timer = setTimeout(() => { if (!$("dlg").open) load(); }, 30000);
+  }
+
+  function msgChip(r) {
+    const s = r.msg_status;
+    if (s === "sent" || s === "queued" || s === "stubbed") return '<span class="chip">Pelanggan sudah dikabari</span>';
+    if (s === "held" || s === "pending" || s === "sending") return '<span class="chip wait">Pelanggan dikabari sebentar lagi</span>';
+    if (s === "skipped" || s === "cancelled" || s === "failed") return '<span class="chip off">Tercatat (tanpa pesan)</span>';
+    return '<span class="chip">Tercatat</span>';
+  }
+
+  function row(r) {
+    const late = !r.tbd && r.eff_date && r.eff_date < DATA.today ? daysBetween(r.eff_date, DATA.today) : 0;
+    const head = `<div class="sj">${esc(r.no_sj || r.do_id)}</div>
+      <div class="cust">${esc(r.customer || "–")}</div>
+      ${r.address ? `<div class="addr">${esc(r.address)}</div>` : ""}
+      <div class="meta">SO ${esc(r.so_no || "–")} · Jadwal ${r.tbd ? "belum pasti" : esc(day(r.eff_date))}${late ? ` · <span class="late">terlambat ${late} hari</span>` : ""}</div>`;
+    if (r.departure_id) {
+      const canUndo = r.msg_status === "held" || r.msg_status === "pending" || !r.msg_status;
+      return `<div class="card do done">${head}
+        <div class="donerow">
+          <div><b>✓ Sudah dikirim</b> · ${esc(r.plate)}${r.driver ? " · " + esc(r.driver) : ""}<br><span class="muted">${esc(r.by_name || "")} · ${esc(clock(r.departed_at))}</span></div>
+          ${msgChip(r)}
+        </div>
+        ${canUndo ? `<div class="act"><button class="btn undo" type="button" data-undo="${esc(r.departure_id)}">Salah tekan? Batalkan</button></div>` : ""}
+      </div>`;
+    }
+    return `<div class="card do">${head}
+      <div class="act"><button class="btn go" type="button" data-sent="${esc(r.do_id)}">Sudah dikirim</button></div>
+    </div>`;
+  }
+
+  function render() {
+    const q = $("q").value.trim().toLowerCase();
+    const hit = (r) => !q || [r.no_sj, r.so_no, r.customer, r.address].some((x) => String(x || "").toLowerCase().includes(q));
+    const rows = DATA.rows.filter(hit);
+    const open = rows.filter((r) => !r.departure_id);
+    const done = rows.filter((r) => r.departure_id);
+    const mode = DATA.mode;
+    $("modeNote").textContent = `${day(DATA.today)} · ${open.length} belum dikirim, ${done.length} sudah dikirim` +
+      (mode === "on" ? "" : mode === "shadow" ? " · Mode uji: pesan hanya dikirim ke sales, belum ke pelanggan." : " · Pesan WhatsApp sedang dimatikan; tanda tetap tercatat.");
+    $("hdrSub").textContent = `Gudang · ${day(DATA.today)}`;
+    $("lists").innerHTML =
+      (open.length ? `<h2>Belum dikirim (${open.length})</h2>` + open.map(row).join("") : "") +
+      (done.length ? `<h2>Sudah dikirim hari ini (${done.length})</h2>` + done.map(row).join("") : "") ||
+      `<div class="card"><div class="empty">${q ? "Tidak ada yang cocok." : "Tidak ada surat jalan antar untuk hari ini."}</div></div>`;
+    $("lists").querySelectorAll("[data-sent]").forEach((b) => b.addEventListener("click", () => openSent(b.dataset.sent)));
+    $("lists").querySelectorAll("[data-undo]").forEach((b) => b.addEventListener("click", () => undo(b.dataset.undo, b)));
+  }
+
+  function who() {
+    const n = $("who").value.trim();
+    if (!n) { toast("Isi nama Anda dulu."); $("who").focus(); return null; }
+    store.set("kirim.who", n);
+    return n;
+  }
+
+  function openSent(doId) {
+    if (!who()) return;
+    current = DATA.rows.find((r) => r.do_id === doId);
+    if (!current) return;
+    $("dlgWhat").textContent = `${current.no_sj || current.do_id} · ${current.customer || ""}`;
+    $("plate").value = store.get("kirim.lastPlate") || "";
+    $("driver").value = store.get("kirim.lastDriver") || "";
+    $("gateChk").checked = false;
+    $("dlgOk").disabled = true;
+    $("dlgErr").hidden = true;
+    $("dlg").showModal();
+    $("plate").focus(); $("plate").select();
+  }
+  const syncOk = () => { $("dlgOk").disabled = !($("gateChk").checked && $("plate").value.trim()); };
+  $("gateChk").addEventListener("change", syncOk);
+  $("plate").addEventListener("input", () => { $("plate").value = $("plate").value.toUpperCase(); syncOk(); });
+  $("dlgCancel").addEventListener("click", () => $("dlg").close());
+
+  $("sentForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!current || !$("gateChk").checked) return;
+    const by = who(); if (!by) return;
+    $("dlgOk").disabled = true;
+    try {
+      const r = await api(`/api/kirim/${encodeURIComponent(current.do_id)}/sent`, {
+        method: "POST",
+        body: JSON.stringify({ plate: $("plate").value, driver: $("driver").value, by }),
+      });
+      store.set("kirim.lastPlate", r.plate);
+      store.set("kirim.lastDriver", $("driver").value.trim() || null);
+      $("dlg").close();
+      toast(`${current.no_sj || ""} ditandai sudah dikirim (${r.plate}). Masih bisa dibatalkan ${DATA.holdMinutes || 0} menit.`);
+      load();
+    } catch (e) {
+      $("dlgErr").textContent = e.message; $("dlgErr").hidden = false; syncOk();
+      if (e.status === 401 || e.status === 403) { $("dlg").close(); pin = ""; store.set("kirim.pin", null); showPin(e.message); }
+    }
+  });
+
+  async function undo(id, btn) {
+    if (!confirm("Batalkan tanda \"Sudah dikirim\" ini? Pelanggan tidak akan dikabari.")) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/kirim/departures/${encodeURIComponent(id)}/undo`, { method: "POST", body: JSON.stringify({ by: $("who").value.trim() || null }) });
+      toast("Dibatalkan. Pelanggan tidak dikabari.");
+    } catch (e) { toast(e.message); }
+    load();
+  }
+
+  $("pinForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    pin = $("pin").value.trim();
+    store.set("kirim.pin", pin);
+    load();
+  });
+  $("lockBtn").addEventListener("click", () => { pin = ""; store.set("kirim.pin", null); showPin(""); });
+  $("q").addEventListener("input", () => DATA && render());
+  $("who").value = store.get("kirim.who") || "";
+  $("who").addEventListener("change", () => store.set("kirim.who", $("who").value.trim() || null));
+
+  if (pin) load(); else showPin("");
+})();
+</script>
+</body>
+</html>

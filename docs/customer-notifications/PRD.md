@@ -561,6 +561,7 @@ Everything needed to configure, deploy, test and operate Phase 1. Setting names 
 | `NOTIFY_LIVE` | `off` | `off`: record events, send nothing. `shadow`: everything goes only to the SO's rep, marked [SHADOW]. `on`: customers plus the rep CC. **Any change starts afresh from that moment**: earlier events are never sent, and pending rows of the old mode are cancelled. |
 | `NOTIFY_DISPATCH_INTERVAL_MS` | 15000 | Dispatcher tick; up to 20 messages per tick |
 | `NOTIFY_HOLD_MV1_MIN` / `_MV3_MIN` | 10 / 0 | Hold before sending, per step (`_MV2_MIN` is gone with production, §21.2) |
+| `NOTIFY_HOLD_DEPARTED_MIN` | 2 | Hold on "sedang dikirim" after the factory presses "Sudah dikirim", so a wrong tap can be undone on /kirim (§22) |
 | `ANTHROPIC_API_KEY` | — | The reply agent's model key (§21.4). Without it, replies are forwarded as before. **Secret.** |
 | `NOTIFY_REPLY_MODEL` | `claude-haiku-5-5` | Model for the reply agent: small and fast by owner decision |
 | `NOTIFY_SEND_FROM_HOUR` / `NOTIFY_SEND_UNTIL_HOUR` | 7 / 20 | Sending window, WIB. Outside it, messages wait. |
@@ -652,7 +653,7 @@ DATABASE_URL=postgres://$USER@localhost:55432/leadscout_test npx vitest run
 | `soKey.test.ts` | WP-1 `po_no` join; duplicate headers; one-time re-pull |
 | `orderLane.test.ts` | Order lane: cursors, paging, failure isolation, lease, deleted rows; webhook (HMAC, re-read) |
 | `events.test.ts` | Each event rule, replay-safety, horizon, sweep, `so.late`, poll vs. webhook source |
-| `dispatchMarks.test.ts` | Wording (departed with vehicle/driver, 08:00 notice, delayed with/without date, earlier, never-told, pickup, reminder); XTable departure: once per DO, no CC, re-edit never resends, backfill recorded only, pickups / cancelled never, source switch; dropped if still unsent next day; 08:00 notice once, skipped if departed / moved / on hold; Tunda with CC; latest mark wins; a mark replaces an unsent step 1; undo before/after sending; XTable `sj_date` edit (and one matching a Tunda ignored, sweep idempotent); 13:00 reminder to Sales Admin and warehouse; §21.5 holds: MV3 waits, closed by Tunda / XTable edit / "Tetap sesuai jadwal" / cancelled DO, departure not held, 16:00 reminder timing, re-issued DO wording |
+| `dispatchMarks.test.ts` | Wording (departed with plate/driver, 08:00 notice, delayed with/without date, earlier, never-told, pickup, reminder); §22 factory button: plate normalized and required, once per DO, no CC; not before the delivery date (refused and not listed), pickups / cancelled refused, late ones listed; undo within the hold cancels and can be re-pressed, undo after sending refused; XTable vehicle/driver edits send nothing (`source_retired`); a press held overnight still goes next morning, older dropped; factory PIN unset / wrong / right; 08:00 notice once, skipped if departed / moved / on hold; Tunda with CC; latest mark wins; a mark replaces an unsent step 1; undo before/after sending; XTable `sj_date` edit (and one matching a Tunda ignored, sweep idempotent); 13:00 reminder to Sales Admin and warehouse; §21.5 holds: MV3 waits, closed by Tunda / XTable edit / "Tetap sesuai jadwal" / cancelled DO, departure not held, 16:00 reminder timing, re-issued DO wording |
 | `replyAgent.test.ts` | §21.4: sanitizing the model's answer; picking the DO; customer notice and rep message wording; the 90 s burst wait and one call per burst (context: thread, open orders, never the number); one fixture per category (rep header, escalation for komplain, Sales Admin for ubah_jadwal, notice + card); photos forwarded as photos; ack logged only; 24 h window with the komplain/ubah_jadwal override; hold opened; fail-open; no rep → Sales Admin, no card; agent off = forward as before; Pesan chip and Ditangani |
 | `dispatcher.test.ts` | On / shadow / off; merge; DO cancelled before and after sending; unreachable; opt-out; shared number; exclusions; window; daily cap; stale events; mode change; retries; pause; kill switch; step off; release |
 | `waEvents.test.ts` | Receipts; STOP/MULAI; LID learning; shadow grading; reply forwarding; gateway state; pairing proxy; inbound photos (stored with the sniffed type, forwarded to the rep as a photo, dedupe on retry, "STOP" caption ignored, fake images refused) |
@@ -668,7 +669,7 @@ DATABASE_URL=postgres://$USER@localhost:55432/leadscout_test npx vitest run
 
 - Before merging, run the suite once against a **freshly created** database as well as a long-lived one. Row order and first-time migrations differ. The dispatcher's processing-order bug (fixed in `6d7d707`) failed only on a fresh database.
 
-Last full run (2026-11-23): 652 passed on fresh and long-lived databases (Postgres 16); 259 passed without a database; 18 gateway tests passed with the race detector (Postgres outbox included). The reply agent's real model call was not exercised (no API key in the test environment); its JSON schema was checked.
+Last full run (2026-12-04, §22): 658 passed on fresh and long-lived databases (Postgres 16); /kirim driven in a phone browser (Playwright). Earlier run (2026-11-23): 652 passed on fresh and long-lived databases (Postgres 16); 259 passed without a database; 18 gateway tests passed with the race detector (Postgres outbox included). The reply agent's real model call was not exercised (no API key in the test environment); its JSON schema was checked.
 
 ### 19.6 Manual checks
 
@@ -820,6 +821,8 @@ Customers do not need to know when goods are being produced (it applies to ~4% o
 
 ### 21.3 Delivery is two steps, both from XTable
 
+> **Superseded 2026-12-04 by §22:** step 2 now comes only from the factory's "Sudah dikirim" button on /kirim; the XTable fields and the 08:00 interim no longer send. Step 1 and "Jadwal berubah" are unchanged.
+
 **What XTable has, and what it lacks.** A full re-check of all 165 tables (2026-11-23) found no departure signal anywhere:
 
 | Where | What it shows |
@@ -970,6 +973,34 @@ All six work packages are built and on main, in the order above (commits `500294
 
 ---
 
+## 22. Owner review 2026-12-04: the factory confirms "Sudah dikirim" (built 2026-12-04)
+
+**Why.** The XTable fields of §21.3 were never filled in practice, and the 08:00 interim told customers "dikirim hari ini" without anyone knowing the truck had left. The owner wants the customer told only when the factory says the goods have **already** left, not before.
+
+**Decisions (owner, 2026-12-04):**
+
+| Question | Decision |
+|---|---|
+| Where the factory presses it | Its own simple phone page, `/kirim`, with its own PIN (not /notify, not XTable) |
+| XTable vehicle / driver | No longer trigger anything. The button is the only source |
+| Proof | Plate number required; driver optional; a "Truk sudah keluar gerbang, membawa barang surat jalan ini" tick before the button enables. The customer message shows the plate |
+| 08:00 "dikirim hari ini" | Turned off (`depart_morning_notice` default false; production setting switched off at deploy) |
+
+**The page.** PIN screen → today's list for the factory: live `di Antar` DOs due today, plus up to 3 days late and not yet confirmed, plus delayed-without-date ones. Never a DO due later ("not before"); pickups (`di Ambil`) and cancelled DOs are not listed. Each has one big **Sudah dikirim** button; the dialog asks for the plate (remembered from the last press), the driver, and the gate tick. The worker's name is typed once and kept on the phone. Confirmed ones move to "Sudah dikirim hari ini" with the plate, who, when, and whether the customer has been told; while the message is still in its hold, **Salah tekan? Batalkan** undoes it.
+
+**Rules:**
+- `markSent` refuses: no or invalid plate (normalized to `B 9012 KCN`), a DO dated after today, a pickup, a cancelled DO, a DO already confirmed (undo first).
+- Each press is a row in `notify_departures` (`do_id, plate, driver, by_name, departed_at, event_id, undone_at`; one live row per DO) and an event `do.departed:{do_id}:f{departure id}`, source `factory`. The planner keys it per press, so an undone press re-pressed is a new message.
+- The message waits `NOTIFY_HOLD_DEPARTED_MIN` (2 min). Undo cancels it while pending/held; once sending/sent, undo is refused.
+- At send time the departure must still be live (else `undone`), and the press must be from today or yesterday (a late-evening press held by quiet hours still goes the next morning); older is dropped (`stale_departure`).
+- `do.departed` events of any other source (the retired XTable derivation) are recorded as skipped, `source_retired`.
+- No rep CC (as before). The 13:00 reminder to Sales Admin and the warehouse now lists DOs not yet confirmed on /kirim and points them to the page.
+- The Pengiriman tab shows "2 · Sedang dikirim · {plate} · {driver}" with who pressed it and when. The Berangkat mark and the XTable source switch are gone; Konfigurasi has **PIN halaman gudang** (4–8 digits, stored salted and hashed) instead.
+
+**Owner to do after deploy:** set the PIN in Kabar Pesanan → Konfigurasi, give the factory the link `/kirim` and the PIN, and fill the warehouse number for the 13:00 reminder.
+
+---
+
 ## Appendix A — Selaras field reference (verified 2026-11-10)
 
 | Table | Use | Key fields |
@@ -1021,7 +1052,8 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | Shadow, replies | `GET /api/notify/shadow?days=`, `GET /api/notify/inbound` |
 | Pesan tab | `GET /api/notify/chats?q=` (with the latest agent case), `GET /api/notify/chats/:phone` (with `cases`), `POST /api/notify/chats/:phone/read`, `POST /api/notify/chats/:phone/reply` [token], `POST /api/notify/cases/:id/handled` {handled} [token], `GET /api/notify/media/:id` |
 | Gateway | `POST /api/notify/wa-events` (gateway secret); `GET /api/notify/gateway/pair`, `GET /api/notify/gateway/pair-svg`, `POST /api/notify/gateway/pair-phone` [token] |
-| Pengiriman (§20, §21) | `GET /api/notify/dispatch?date=` (rows + settings), `POST /api/notify/dispatch/mark` {doIds, action: delayed, date?} [token], `POST /api/notify/dispatch/undo` {doId} [token], `PUT /api/notify/dispatch/settings` (partial: remindHour, remindNumbers, departFromXtable, morningNotice, morningHour, salesAdminNumber, warehouseNumber, escalationNumber, replyAgent, replyDebounceS) [token], `POST /api/notify/holds/:id/keep` [token] |
+| Pengiriman (§20, §21) | `GET /api/notify/dispatch?date=` (rows + settings), `POST /api/notify/dispatch/mark` {doIds, action: delayed, date?} [token], `POST /api/notify/dispatch/undo` {doId} [token], `PUT /api/notify/dispatch/settings` (partial: remindHour, remindNumbers, factoryPin, morningNotice, morningHour, salesAdminNumber, warehouseNumber, escalationNumber, replyAgent, replyDebounceS) [token], `POST /api/notify/holds/:id/keep` [token] |
+| Factory /kirim (§22) | `GET /kirim` (page), `GET /api/kirim/today`, `POST /api/kirim/:doId/sent` {plate, driver?, by}, `POST /api/kirim/departures/:id/undo` {by} — all [PIN in `x-kirim-pin`; 8 wrong PINs per IP per 10 min → 429] |
 | Order backbone | `GET /api/orders/events?so_no=&type=`, `GET /api/orders/sync-status`, `GET /api/orders/do-timing` (aggregate DO timing, counts only) [token], `POST /api/erp/webhook` (HMAC) |
 | wa-gateway | `POST /send` (text, `image_b64`, or `contact: {name, phone}`), `POST /check`, `GET /health`, `GET /pair`, `POST /pair/phone`, `GET /healthz` — see `apps/wa-gateway/README.md` |
 
@@ -1047,3 +1079,4 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | 2026-11-23 | Delivery is two steps, both from XTable: Dijadwalkan (new DO, `sj_date`) and Sedang dikirim (warehouse fills `no_kendaraan`/`driver`/`delivery_date` at departure). Berangkat button removed; 08:00 "dikirim hari ini" as interim. Supersedes the 2026-11-17 departure row (§21.3) | Owner; warehouse process and field-edit checks pending |
 | 2026-11-23 | Customer replies are classified by an agent and routed to the rep with a summary; the customer gets an automated-service notice plus the rep's contact card; the agent never answers or agrees to anything (§21.4) | Owner |
 | 2026-11-23 | Reschedule requests: routed as `ubah_jadwal`, predictive messages held, new date confirmed only by an XTable `sj_date` edit (Tunda as fallback) (§21.5) | Owner; `sj_date` edit check pending |
+| 2026-12-04 | "Sedang dikirim" only after the factory confirms the goods HAVE LEFT: a "Sudah dikirim" button on a separate phone page /kirim with its own PIN; plate number required, driver optional, "Truk sudah keluar gerbang?" confirmation; 2-minute undo. XTable vehicle/driver fields no longer trigger it. The 08:00 "dikirim hari ini" message is turned off. Supersedes the 2026-11-23 departure row (§22) | Owner |
