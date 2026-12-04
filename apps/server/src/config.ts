@@ -537,7 +537,28 @@ export const config = {
     /** A number on SOs of this many different customers in 90 days is held for review. */
     sharedNumberCustomers: int("NOTIFY_SHARED_NUMBER_CUSTOMERS", 3),
   },
+
+  // ── Mirae Estimator (separate Railway service `mirae-estimator`) ──
+  estimator: {
+    /**
+     * Base URL of the estimator API. On Railway use the private address
+     * http://mirae-estimator.railway.internal:8000; locally the public URL.
+     * Blank disables /estimator (its API answers 503). PDF parsing and model
+     * calls run in that service, never in this process: /api/estimator/* only
+     * forwards requests to it.
+     */
+    url: str("ESTIMATOR_URL").replace(/\/+$/, ""),
+    /** Sent to the estimator as `X-API-Key`. SECRET: never logged, never sent to the browser. */
+    apiKey: str("ESTIMATOR_API_KEY"),
+    /** Per-request timeout for reads and edits. */
+    timeoutMs: int("ESTIMATOR_TIMEOUT_MS", 60_000),
+    /** Drawing uploads stream whole PDF sets, so they get longer. */
+    uploadTimeoutMs: int("ESTIMATOR_UPLOAD_TIMEOUT_MS", 300_000),
+  },
 } as const;
+
+/** Estimator enabled when both its address and key are set. */
+export const hasEstimator = Boolean(config.estimator.url && config.estimator.apiKey);
 
 export const hasDatabase = Boolean(config.databaseUrl);
 /** ERP disabled when no base URL: every surface degrades, nothing throws (§7.7). */

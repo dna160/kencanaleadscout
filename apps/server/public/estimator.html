@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Mirae Estimator</title>
+<style>
+  :root{
+    --bg:#f2f4f7; --card:#fff; --ink:#17233b; --ink-2:#475569; --muted:#6b7280; --line:#e5e7eb;
+    --accent:#1a5fb4; --accent-2:#0d3b7a; --danger:#c03c2b;
+    --ok-bg:#dcfce7; --ok-ink:#15803d; --warn-bg:#fef3c7; --warn-ink:#b45309; --warn-line:#fde68a;
+    --neg-bg:#fee2e2; --neg-ink:#b91c1c; --neg-line:#fbcaca; --sel:#eaf2fd;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font-family:var(--sans);background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;padding-bottom:40px;font-size:14px}
+  header{position:sticky;top:0;z-index:20;background:var(--ink);color:#fff;padding:12px 16px;box-shadow:0 2px 10px rgba(0,0,0,.12)}
+  .hrow{display:flex;align-items:center;justify-content:space-between;gap:10px;max-width:1440px;margin:0 auto}
+  header h1{font-size:18px;margin:0;font-weight:700}
+  header .sub{font-size:12px;color:#c7cfde;margin-top:2px}
+  header a.home{color:#ffd27a;text-decoration:none;font-size:13px;font-weight:600;white-space:nowrap}
+  .wrap{max-width:1440px;margin:0 auto;padding:14px 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0;padding:12px 14px;border-bottom:1px solid var(--line);background:#fafbfc;border-radius:14px 14px 0 0;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .card .body{padding:14px}
+  .toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+  .toolbar .grow{flex:1 1 260px}
+  label.fld{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);font-weight:600}
+  select,input[type=text],input[type=file]{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);min-height:40px;max-width:100%}
+  .toolbar select{width:100%}
+  .sep{width:1px;align-self:stretch;background:var(--line)}
+  button.btn{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:0 14px;min-height:40px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap}
+  button.btn:disabled{opacity:.5;cursor:default}
+  button.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}
+  button.mini{padding:0 10px;min-height:32px;font-size:12px;border-radius:8px}
+  .summary{display:flex;flex-wrap:wrap;gap:22px;align-items:center}
+  .summary .k{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);font-weight:700}
+  .summary .v{font-size:19px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}
+  .summary .push{margin-left:auto;text-align:right}
+  .hint{font-size:12px;color:var(--muted);margin-top:4px}
+  .layout{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:14px;align-items:start}
+  @media (max-width:1100px){.layout{grid-template-columns:1fr}}
+  .tablewrap{overflow:auto;max-height:calc(100vh - 300px);min-height:200px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);font-weight:700;background:#fafbfc;position:sticky;top:0;z-index:1}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  tr.line{cursor:pointer}
+  tr.line:hover{background:#f7fafc}
+  tr.line.sel{background:var(--sel)}
+  input.cell{width:70px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit;text-align:right;min-height:30px}
+  input.cell.w-s{width:46px} input.cell.w-l{width:110px}
+  select.cell{max-width:160px;padding:4px 6px;min-height:30px;border-radius:6px}
+  input.cell.saving,select.cell.saving{background:#f3f4f6}
+  .chip{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap}
+  .c-ok{background:var(--ok-bg);color:var(--ok-ink)} .c-warn{background:var(--warn-bg);color:var(--warn-ink)}
+  .c-bad{background:var(--neg-bg);color:var(--neg-ink)} .c-neutral{background:#f3f4f6;color:#4b5563}
+  .flag{border:1px solid var(--warn-line);border-left:4px solid var(--warn-ink);background:#fffbeb;padding:8px 10px;margin:8px 0;border-radius:8px;font-size:13px;line-height:1.45}
+  .flag.block{border-color:var(--neg-line);border-left-color:var(--neg-ink);background:#fef2f2}
+  .flag.done{border-color:#bbf7d0;border-left-color:var(--ok-ink);background:#f0fdf4;color:var(--ink-2)}
+  .flag .kind{font-weight:700}
+  .flag .res{display:flex;gap:6px;margin-top:6px}
+  .flag .res input{flex:1;min-height:32px;padding:4px 8px;font-size:12px;border-radius:8px}
+  .crop{width:100%;border:1px solid var(--line);border-radius:8px;margin:6px 0 2px;background:#fff;display:block;min-height:60px}
+  .cropcap{font-size:11px;color:var(--muted);margin-bottom:8px}
+  .detail h3{margin:0 0 4px;font-size:16px}
+  .detail h4{margin:14px 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+  .meta{color:var(--muted);font-size:12px;line-height:1.5}
+  pre{white-space:pre-wrap;font-size:11.5px;background:#f6f7f9;padding:8px;border-radius:8px;max-height:260px;overflow:auto;margin:4px 0}
+  .empty{padding:22px 16px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
+  .warnbox{background:#fef2f2;border:1px solid var(--neg-line);color:#991b1b;border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 0;font-weight:600}
+  .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.2);display:none;z-index:60;max-width:90vw}
+  .toast.on{display:block}
+  .toast.err{background:var(--danger)}
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <div>
+      <h1>Mirae Estimator</h1>
+      <div class="sub">Penawaran pintu &amp; jendela dari gambar kerja · tinjau, koreksi, ekspor</div>
+    </div>
+    <a class="home" href="/">← Beranda</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card"><div class="body toolbar">
+    <label class="fld grow">Proyek
+      <select id="projects"><option>Memuat…</option></select>
+    </label>
+    <div class="sep"></div>
+    <label class="fld">Proyek baru
+      <input type="text" id="newName" placeholder="Nama proyek" size="18" />
+    </label>
+    <label class="fld">Klien
+      <input type="text" id="newClient" placeholder="(opsional)" size="12" />
+    </label>
+    <button class="btn ghost" id="create">Buat</button>
+    <div class="sep"></div>
+    <label class="fld">Gambar kerja (PDF)
+      <input type="file" id="files" accept="application/pdf" multiple />
+    </label>
+    <button class="btn" id="upload">Upload &amp; jalankan</button>
+  </div></div>
+
+  <div id="err"></div>
+  <div class="card"><div class="body summary" id="summary"><span class="meta">Memuat proyek…</span></div></div>
+  <div id="projectFlags"></div>
+
+  <div class="layout">
+    <div class="card">
+      <h2><span>Baris penawaran</span><span class="meta" id="lineCount"></span></h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr>
+            <th>Tag</th><th>Lantai</th><th>Item katalog</th>
+            <th class="num">L (mm)</th><th class="num">T (mm)</th><th class="num">Daun</th><th class="num">Qty</th>
+            <th class="num">Harga satuan</th><th class="num">Total</th><th>Yakin</th><th>Flag</th>
+          </tr></thead>
+          <tbody id="lines"></tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="card detail"><div class="body" id="detail">
+      <p class="meta">Pilih satu baris untuk melihat potongan gambar, flag, dan rincian biaya.</p>
+    </div></aside>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var API = "/api/estimator";
+  var state = { project: null, lines: [], flags: [], items: [], selected: null, poll: null };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function rp(v) { return v == null ? "—" : "Rp " + Number(v).toLocaleString("id-ID", { maximumFractionDigits: 0 }); }
+  function num(v, d) { return Number(v).toLocaleString("id-ID", { maximumFractionDigits: d || 0 }); }
+
+  var toastTimer = null;
+  function toast(msg, isErr) {
+    var t = $("toast");
+    t.textContent = msg; t.className = "toast on" + (isErr ? " err" : "");
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = "toast"; }, isErr ? 6000 : 2500);
+  }
+
+  /** Calls LeadScout's proxy; the estimator API key is added server-side. */
+  async function api(path, opts) {
+    opts = opts || {};
+    var r = await fetch(API + path, opts);
+    var ct = r.headers.get("content-type") || "";
+    if (!r.ok) {
+      var msg = "HTTP " + r.status;
+      try {
+        var j = ct.indexOf("json") >= 0 ? await r.json() : { detail: await r.text() };
+        if (j && j.detail) msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+      } catch (e) { /* keep the status line */ }
+      var err = new Error(msg); err.status = r.status; throw err;
+    }
+    return ct.indexOf("json") >= 0 ? r.json() : r.blob();
+  }
+  function jsonOpts(method, body) {
+    return { method: method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) };
+  }
+  function showErr(e) { $("err").innerHTML = e ? '<div class="warnbox">' + esc(e.message || e) + "</div>" : ""; }
+
+  var STATUS = {
+    draft: ["Draf", "c-neutral"], processing: ["Diproses…", "c-warn"], review: ["Tinjau", "c-warn"],
+    exported: ["Sudah diekspor", "c-ok"], failed: ["Gagal", "c-bad"],
+  };
+  function statusChip(s) { var m = STATUS[s] || [s, "c-neutral"]; return '<span class="chip ' + m[1] + '">' + esc(m[0]) + "</span>"; }
+
+  // ── projects ────────────────────────────────────────────────────────────────
+  async function loadProjects(selectId) {
+    var ps = await api("/projects");
+    var sel = $("projects");
+    if (!ps.length) {
+      sel.innerHTML = "<option value=''>Belum ada proyek</option>";
+      $("summary").innerHTML = '<span class="meta">Belum ada proyek. Buat proyek baru lalu upload gambar kerja.</span>';
+      return;
+    }
+    sel.innerHTML = ps.map(function (p) {
+      return '<option value="' + p.id + '">' + esc(p.id + " · " + p.name + (p.client ? " — " + p.client : "") + " (" + (STATUS[p.status] || [p.status])[0] + ")") + "</option>";
+    }).join("");
+    var want = selectId || Number(new URLSearchParams(location.search).get("project")) || ps[0].id;
+    if (ps.some(function (p) { return p.id === want; })) sel.value = String(want);
+    await loadProject(Number(sel.value));
+  }
+
+  async function loadProject(id) {
+    clearTimeout(state.poll);
+    var res = await Promise.all([
+      api("/projects/" + id), api("/projects/" + id + "/lines"), api("/projects/" + id + "/flags"),
+      state.items.length ? state.items : api("/catalogue/items"),
+    ]);
+    state.project = res[0]; state.lines = res[1]; state.flags = res[2]; state.items = res[3];
+    if (state.selected && !state.lines.some(function (l) { return l.id === state.selected; })) state.selected = null;
+    history.replaceState(null, "", "?project=" + id);
+    showErr(null);
+    renderSummary(); renderLines(); renderDetail();
+    if (state.project.status === "processing") state.poll = setTimeout(function () { refresh(); }, 3000);
+  }
+  function refresh() { return state.project ? loadProject(state.project.id).catch(showErr) : Promise.resolve(); }
+
+  // ── summary + export ────────────────────────────────────────────────────────
+  function exportBlocker(p) {
+    var s = p.summary;
+    if (p.status === "processing") return "Proyek masih diproses.";
+    if (p.status !== "review" && p.status !== "exported") return "Jalankan proyek dulu (upload gambar kerja).";
+    if (s.open_flags) return s.open_flags + " flag masih terbuka. Selesaikan semua flag sebelum ekspor.";
+    if (s.unpriced_lines) return s.unpriced_lines + " baris belum punya harga.";
+    return "";
+  }
+
+  function renderSummary() {
+    var p = state.project, s = p.summary, block = exportBlocker(p);
+    $("summary").innerHTML =
+      '<div><div class="k">Status</div><div class="v">' + statusChip(p.status) + "</div></div>" +
+      '<div><div class="k">Subtotal</div><div class="v">' + rp(s.subtotal) + "</div></div>" +
+      '<div><div class="k">PPN ' + num(Number(s.tax_pct) * 100) + "%</div><div class=\"v\">" + rp(s.tax) + "</div></div>" +
+      '<div><div class="k">Total</div><div class="v">' + rp(s.total) + "</div></div>" +
+      '<div><div class="k">Flag terbuka</div><div class="v" style="color:' + (s.open_flags ? "var(--neg-ink)" : "var(--ok-ink)") + '">' + s.open_flags + "</div></div>" +
+      '<div><div class="k">Harga per</div><div class="v" style="font-size:15px">' + esc(p.price_as_of || "—") + "</div></div>" +
+      '<div class="push"><button class="btn" id="export"' + (block ? " disabled" : "") + ">⬇ Ekspor penawaran (.xlsx)</button>" +
+      '<div class="hint">' + esc(block || (p.drawings || []).map(function (d) { return d.filename + " · " + d.pages + " hal."; }).join(", ")) + "</div></div>" +
+      (p.error ? '<div class="warnbox" style="flex-basis:100%">' + esc(p.error) + "</div>" : "");
+    $("export").onclick = exportQuote;
+
+    var pageFlags = state.flags.filter(function (f) { return !f.quote_line_id && !f.opening_id; });
+    $("projectFlags").innerHTML = pageFlags.length
+      ? '<div class="card"><h2>Flag tingkat proyek</h2><div class="body">' + pageFlags.map(flagHtml).join("") + "</div></div>" : "";
+    bindFlags($("projectFlags"));
+  }
+
+  async function exportQuote() {
+    var btn = $("export"); btn.disabled = true;
+    try {
+      var blob = await api("/projects/" + state.project.id + "/export.xlsx");
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = ("Penawaran-" + state.project.name + "-" + new Date().toISOString().slice(0, 10) + ".xlsx").replace(/\s+/g, "_");
+      document.body.appendChild(a); a.click(); a.remove();
+      toast("Penawaran diekspor.");
+    } catch (e) { toast(e.message, true); }
+    await refresh();
+  }
+
+  // ── lines table ─────────────────────────────────────────────────────────────
+  function confChip(c) { var cls = c >= 0.85 ? "c-ok" : c >= 0.6 ? "c-warn" : "c-bad"; return '<span class="chip ' + cls + '">' + Math.round(c * 100) + "%</span>"; }
+  function itemOptions(selId) {
+    return '<option value="">— tidak ada —</option>' + state.items.map(function (i) {
+      return '<option value="' + i.id + '"' + (i.id === selId ? " selected" : "") + ' title="' + esc(i.name) + '">' + esc(i.code) + "</option>";
+    }).join("");
+  }
+
+  function renderLines() {
+    var ls = state.lines;
+    $("lineCount").textContent = ls.length ? ls.length + " baris · flag terbuka di atas" : "";
+    if (!ls.length) {
+      $("lines").innerHTML = '<tr><td colspan="11" class="empty">' +
+        (state.project.status === "processing" ? "Sedang membaca gambar kerja…" : "Belum ada baris. Upload gambar kerja lalu jalankan.") + "</td></tr>";
+      return;
+    }
+    $("lines").innerHTML = ls.map(function (l) {
+      var open = l.flags.filter(function (f) { return !f.resolved; });
+      var fb = open.length
+        ? '<span class="chip ' + (open.some(function (f) { return f.severity === "block"; }) ? "c-bad" : "c-warn") + '">' + open.length + " terbuka</span>"
+        : '<span class="chip c-ok">ok</span>';
+      return '<tr class="line' + (state.selected === l.id ? " sel" : "") + '" data-id="' + l.id + '">' +
+        "<td><b>" + esc(l.tag) + "</b></td><td>" + esc(l.group) + "</td>" +
+        '<td><select class="cell" data-f="catalogue_item_id">' + itemOptions(l.item && l.item.id) + "</select></td>" +
+        '<td class="num"><input class="cell" inputmode="numeric" data-f="width" value="' + esc(l.width) + '"></td>' +
+        '<td class="num"><input class="cell" inputmode="numeric" data-f="height" value="' + esc(l.height) + '"></td>' +
+        '<td class="num"><input class="cell w-s" inputmode="numeric" data-f="panels" value="' + esc(l.panels) + '"></td>' +
+        '<td class="num"><input class="cell w-s" inputmode="numeric" data-f="quantity" value="' + esc(l.quantity) + '"></td>' +
+        '<td class="num"><input class="cell w-l" inputmode="numeric" data-f="unit_price_override" title="Kosongkan untuk memakai harga hitungan" placeholder="' +
+          esc(l.unit_price == null ? "" : num(l.unit_price)) + '" value="' + esc(l.unit_price_override) + '"></td>' +
+        '<td class="num">' + rp(l.total) + "</td><td>" + confChip(l.confidence) + "</td><td>" + fb + "</td></tr>";
+    }).join("");
+    $("lines").querySelectorAll("tr.line").forEach(function (tr) {
+      tr.onclick = function (e) { if (e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT") selectLine(Number(tr.dataset.id)); };
+    });
+    $("lines").querySelectorAll(".cell").forEach(function (el) {
+      el.onchange = function () { editLine(Number(el.closest("tr").dataset.id), el.dataset.f, el.value.trim(), el); };
+    });
+  }
+
+  function selectLine(id) {
+    state.selected = id;
+    $("lines").querySelectorAll("tr.line").forEach(function (tr) { tr.classList.toggle("sel", Number(tr.dataset.id) === id); });
+    renderDetail();
+  }
+
+  async function editLine(id, field, value, el) {
+    var body = { note: "diubah di LeadScout /estimator" };
+    if (field === "unit_price_override" && value === "") body.clear_override = true;
+    else if (field === "unit_price_override") body.unit_price_override = value.replace(/[^\d.]/g, "");
+    else if (value === "") body[field] = null;
+    else if (!/^\d+$/.test(value)) { toast("Isi dengan angka bulat.", true); el.value = ""; return; }
+    else body[field] = Number(value);
+    el.classList.add("saving");
+    try {
+      var out = await api("/lines/" + id, jsonOpts("PATCH", body));
+      toast(out.costing_error ? "Tersimpan, tapi harga gagal dihitung: " + out.costing_error : "Baris " + out.tag + " tersimpan.", !!out.costing_error);
+    } catch (e) { toast(e.message, true); }
+    state.selected = id;
+    await refresh();
+  }
+
+  // ── flags ───────────────────────────────────────────────────────────────────
+  function flagHtml(f) {
+    return '<div class="flag ' + esc(f.severity) + (f.resolved ? " done" : "") + '">' +
+      '<span class="kind">' + esc(f.kind) + "</span>" + (f.severity === "block" && !f.resolved ? ' <span class="chip c-bad">blokir ekspor</span>' : "") +
+      " · " + esc(f.message) +
+      (f.resolved
+        ? '<div class="meta">Selesai: ' + esc(f.resolution_note || "—") + ' <button class="btn ghost mini" data-reopen="' + f.id + '">Buka lagi</button></div>'
+        : '<div class="res"><input type="text" placeholder="Keputusan (disimpan sebagai koreksi)" value="Sudah dicek dengan gambar" data-note="' + f.id + '">' +
+          '<button class="btn mini" data-resolve="' + f.id + '">Tandai selesai</button></div>') +
+      "</div>";
+  }
+
+  function bindFlags(root) {
+    root.querySelectorAll("[data-resolve]").forEach(function (b) {
+      b.onclick = async function (e) {
+        e.stopPropagation();
+        var id = b.dataset.resolve, input = root.querySelector('[data-note="' + id + '"]');
+        b.disabled = true;
+        try { await api("/flags/" + id + "/resolve", jsonOpts("POST", { note: input ? input.value.trim() : "" })); toast("Flag diselesaikan."); }
+        catch (err) { toast(err.message, true); }
+        await refresh();
+      };
+    });
+    root.querySelectorAll("[data-reopen]").forEach(function (b) {
+      b.onclick = async function (e) {
+        e.stopPropagation(); b.disabled = true;
+        try { await api("/flags/" + b.dataset.reopen + "/reopen", jsonOpts("POST", {})); toast("Flag dibuka lagi."); }
+        catch (err) { toast(err.message, true); }
+        await refresh();
+      };
+    });
+  }
+
+  // ── detail panel ────────────────────────────────────────────────────────────
+  function renderDetail() {
+    var l = state.lines.find(function (x) { return x.id === state.selected; });
+    if (!l) {
+      $("detail").innerHTML = '<p class="meta">Pilih satu baris untuk melihat potongan gambar, flag, dan rincian biaya.</p>';
+      return;
+    }
+    var op = l.opening, bd = l.breakdown || {};
+    var regions = ((op && op.regions) || []).filter(function (r) { return r.page_id; }).slice(0, 4);
+    var html = "<h3>" + esc(l.tag) + " · " + esc(l.group) + "</h3>" +
+      '<div class="meta">' + esc(l.description) + "</div>";
+    if (op) {
+      html += '<div class="meta">Jadwal ' + esc(op.schedule_qty == null ? "—" : op.schedule_qty) +
+        " · denah " + esc(op.plan_qty == null ? "—" : op.plan_qty) + " · " + esc(op.style || "gaya ?") +
+        " · " + esc(op.system || "sistem ?") + (op.glass ? " · " + esc(op.glass) : "") + "</div>";
+    }
+    html += l.flags.length ? "<h4>Flag</h4>" + l.flags.map(flagHtml).join("") : "";
+    if (regions.length) {
+      html += "<h4>Potongan gambar</h4>" + regions.map(function (r) {
+        var q = r.bbox ? "?bbox=" + r.bbox.map(function (v) { return Number(v).toFixed(1); }).join(",") : "";
+        return '<img class="crop" loading="lazy" alt="Potongan gambar ' + esc(r.source) + '" src="' + API + "/pages/" + r.page_id + "/image" + q + '">' +
+          '<div class="cropcap">' + esc(r.source === "schedule" ? "Jadwal pintu/jendela" : r.source === "plan" ? "Denah" : r.source) + " · halaman #" + r.page_id + "</div>";
+      }).join("");
+    }
+    if (l.match) {
+      html += "<h4>Pencocokan katalog</h4>" + '<div class="meta">' + esc(l.match.reason) + " (" + esc(l.match.chosen_by) + ")</div>" +
+        "<pre>" + esc((l.match.candidates || []).map(function (c) {
+          return c.code.padEnd(12) + " " + Number(c.score).toFixed(2) + "  " + (c.reasons || []).join("; ");
+        }).join("\n")) + "</pre>";
+    }
+    if (bd.components) {
+      var rows = bd.components.map(function (c) {
+        return c.code.padEnd(10) + " " + Number(c.qty).toFixed(3).padStart(8) + " " + String(c.unit).padEnd(6) +
+          " × " + num(c.unit_cost).padStart(10) + " = " + num(c.amount);
+      });
+      rows.push("biaya bahan+upah " + num(bd.raw_cost));
+      (bd.adjustments || []).forEach(function (a) { rows.push(a.code + " " + (Number(a.pct) * 100).toFixed(1) + "% → +" + num(a.amount)); });
+      rows.push("harga satuan " + rp(bd.unit_price));
+      html += "<h4>Rincian biaya per unit (resep v" + esc(bd.recipe_version) + ")</h4><pre>" + esc(rows.join("\n")) + "</pre>";
+    }
+    $("detail").innerHTML = html;
+    $("detail").querySelectorAll("img.crop").forEach(function (img) {
+      img.onerror = function () { img.replaceWith(Object.assign(document.createElement("div"), { className: "meta", textContent: "Potongan gambar gagal dimuat." })); };
+    });
+    bindFlags($("detail"));
+  }
+
+  // ── create / upload / run ───────────────────────────────────────────────────
+  $("projects").onchange = function () { state.selected = null; loadProject(Number($("projects").value)).catch(showErr); };
+
+  $("create").onclick = async function () {
+    var name = $("newName").value.trim();
+    if (!name) { toast("Isi nama proyek dulu.", true); return; }
+    try {
+      var p = await api("/projects", jsonOpts("POST", { name: name, client: $("newClient").value.trim() }));
+      $("newName").value = ""; $("newClient").value = "";
+      state.selected = null;
+      await loadProjects(p.id);
+      toast("Proyek dibuat. Upload gambar kerjanya.");
+    } catch (e) { toast(e.message, true); }
+  };
+
+  $("upload").onclick = async function () {
+    var files = $("files").files;
+    if (!state.project || !files.length) { toast("Pilih proyek dan file PDF dulu.", true); return; }
+    var force = "";
+    if (state.project.status === "review" || state.project.status === "exported") {
+      if (!confirm("Menjalankan ulang mengganti semua baris yang sudah ditinjau dan flag yang sudah diselesaikan (koreksi tetap disimpan). Lanjutkan?")) return;
+      force = "?force=true";
+    }
+    var btn = $("upload"); btn.disabled = true; btn.textContent = "Mengupload…";
+    try {
+      var fd = new FormData();
+      for (var i = 0; i < files.length; i++) fd.append("files", files[i]);
+      await api("/projects/" + state.project.id + "/drawings", { method: "POST", body: fd });
+      btn.textContent = "Menjalankan…";
+      await api("/projects/" + state.project.id + "/run" + force, { method: "POST" });
+      $("files").value = "";
+      toast("Gambar kerja sedang dibaca. Halaman ini memperbarui sendiri.");
+      await refresh();
+    } catch (e) { toast(e.message, true); }
+    btn.disabled = false; btn.textContent = "Upload & jalankan";
+  };
+
+  loadProjects().catch(function (e) {
+    showErr(e);
+    $("summary").innerHTML = '<span class="meta">Estimator tidak bisa dimuat.</span>';
+  });
+})();
+</script>
+</body>
+</html>
