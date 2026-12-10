@@ -975,6 +975,8 @@ All six work packages are built and on main, in the order above (commits `500294
 
 ## 22. Owner review 2026-12-04: the factory confirms "Sudah dikirim" (built 2026-12-04)
 
+> **Changed by §23 (2026-12-10):** the exit is pressed by security at the gate against the warehouse admin's plan, with a PIN per guard; `/kirim` is rebuilt as the Gerbang page of Kontrol DO.
+
 **Why.** The XTable fields of §21.3 were never filled in practice, and the 08:00 interim told customers "dikirim hari ini" without anyone knowing the truck had left. The owner wants the customer told only when the factory says the goods have **already** left, not before.
 
 **Decisions (owner, 2026-12-04):**
@@ -998,6 +1000,184 @@ All six work packages are built and on main, in the order above (commits `500294
 - The Pengiriman tab shows "2 · Sedang dikirim · {plate} · {driver}" with who pressed it and when. The Berangkat mark and the XTable source switch are gone; Konfigurasi has **PIN halaman gudang** (4–8 digits, stored salted and hashed) instead.
 
 **Owner to do after deploy:** set the PIN in Kabar Pesanan → Konfigurasi, give the factory the link `/kirim` and the PIN, and fill the warehouse number for the 13:00 reminder.
+
+---
+
+## 23. Owner review 2026-12-10: Kontrol DO moves into LeadScout (specified, not built)
+
+**Sources.**
+- PPIC working session, 10 Dec 2026 (Plaud, 73 min: PPIC, warehouse operations, Pak Aris online).
+- The Lovable app "Kontrol DO" (`deliver-checked-buddy.lovable.app`).
+
+Only its Sales page could be inspected. Manager, Admin, Security and Accounting are behind their own passwords. What is said about them below comes from the demo in the meeting and must be checked against the live pages before WP-9a starts (§23.11).
+
+### 23.1 Why
+
+PPIC already run dispatch in Kontrol DO:
+- The warehouse admin uploads the daily DO plan (the Excel shared in the HO group) and assigns each DO to a driver and truck.
+- Security ticks trucks out at the gate.
+- The manager watches what is still in the yard.
+- Sales see who is carrying their DO.
+- Finance ticks returned SPBs.
+
+The app works, but it is an island: it runs on an Excel upload, knows nothing of Selaras, and tells no customer anything.
+
+Kabar Pesanan is the opposite. It reads Selaras and talks to customers, but has only a thin dispatch step (`/kirim`, §22) that asks the factory to retype plate and driver.
+
+Running both means the same truck is recorded twice by different people. The owner's call is **satu pintu**: Kontrol DO is rebuilt inside LeadScout with all of its functions, fed by Selaras, and wired to Kabar Pesanan. The Lovable app is then retired.
+
+### 23.2 Decisions (owner, 2026-12-10)
+
+| # | Question | Decision |
+|---|---|---|
+| D11 | Replace or integrate Kontrol DO | **Replace.** Rebuild it in LeadScout with full functionality and connect it to Kabar Pesanan. Retire the Lovable app after a parallel run |
+| D12 | When the customer hears "Pengiriman dijadwalkan" | **When the warehouse admin assigns the DO to a truck/driver for a date**, no longer when the DO is created. A DO created before the goods are ready (cutting, rework, production, waiting for a ship) no longer produces a date that turns out to be wrong |
+| D13 | Who presses "Sudah dikirim" | **Security at the gate**, against the plan the admin already made (driver and plate pre-filled). Security checks the load, corrects the driver or truck if different, and confirms the exit |
+| D14 | Gate PIN | **One PIN per guard.** The PIN identifies the guard; no typed name. A guard is responsible for their own PIN |
+| — | Order changes from customers ("salah pesan, mau ganti") | **Sales only** (meeting). Fewer outgoing automated messages |
+| — | 13:00 reminder | To **one internal WhatsApp group** (PPIC, Pak Aris, about six people; members to be named), not to individual numbers. It is a monitoring signal, not a cancellation trigger |
+| — | Delays | **One Tunda action by HO** sends the customer message and the sales copy together. "Tanggal belum pasti" stays internal; the customer reads "akan kami kabarkan kembali" |
+| — | Status questions | The agent classifies; the **answer is a template** from the latest known state ("sedang diproses" / "dijadwalkan {tgl}" / "sudah dikirim {tgl}"). Never production detail (cutting, rework) |
+| — | COD/CBD release | Unchanged. The existing approval between Finance and PPIC stays as it is |
+
+### 23.3 What Kontrol DO does today, page by page
+
+| Page | Who | What it does (from the meeting and the Sales page) | Verify on the live page |
+|---|---|---|---|
+| Admin, "Input & Revisi DO dan biaya" | Warehouse admin (HO) | Uploads the day's DO plan Excel. Each DO gets a driver (with phone), a trip (RIT2 = second trip), or "Diambil". Revisions are kept and show as "Driver berubah (A → B)". Has a cost ("biaya") field | Excel columns; what "biaya" is (per DO, per trip, hired truck?); how revisions are made |
+| Security, "Checklist Pintu Keluar" | Gate security | Sees the plan per driver. At the gate, checks the DOs on the truck, ticks them; exit time and guard name are recorded (e.g. "Jaylani confirm 10:42") | Per-truck or per-DO tick; partial loads; what it does for pickups |
+| Manager, "Dashboard Harian" | PPIC, operations manager | DOs today, already out, still to send, in the queue (with days late, oldest first), pending | Exact counters and filters; history range |
+| Sales, "DO Harian" | Sales | Today's queue (62 DOs on 10 Dec): DO, SO, driver, driver phone, "Driver berubah" alerts, a "Confirm" mark, sheets and m². Search by DO/SO | Seen. What "Confirm" means (gate exit or admin confirm) |
+| Accounting, "Checklist SPB Diterima" | Finance | For each DO sent, the SPB coming back to the factory is ticked as received. Counters: SPB out, received, received today; oldest outstanding first | SPB definition (signed delivery receipt?); who returns it; ticked per DO or per SPB number |
+
+The queue also holds DOs that are **not in Selaras**: "0305 A-/12/26", "311 A-/12/26", "1170-TS RIT2", "KP/DO-TO-01072/12/26". The rebuild must take manual DOs as well as Selaras ones.
+
+### 23.4 Target flow in LeadScout
+
+```
+Selaras DO (1082/1205) ──┐
+Manual DO (A-, TS, TO) ──┴─► Rencana Kirim (warehouse admin)
+                              assign driver + truck + trip, or Diambil, or Ekspedisi
+                                    │  do.planned ─► MV3 "Pengiriman dijadwalkan" (customer + sales)
+                                    │  re-planned to another date ─► MV4 "Jadwal berubah"
+                                    │  driver changed ─► Sales view alert (no customer message)
+                                    ▼
+                              Gerbang (security, own PIN)
+                              check load, confirm or correct truck/driver, "Keluar"
+                                    │  do.departed ─► MV5 "Sedang dikirim" after 2 min
+                                    ▼
+                              Manager · Sales · Accounting (SPB kembali)
+                              HO: Tunda / kirim sekarang / batalkan
+```
+
+### 23.5 Surfaces to build
+
+One area in LeadScout, **Kontrol DO**, with a page per role. Each page has its own access: until LeadScout 2.0 auth (Phase A) lands, a password or PIN per page as in Kontrol DO; after, role areas.
+
+1. **Rencana Kirim (warehouse admin).**
+   - The day's list starts with every live Selaras DO due (by `sj_date`) or overdue and not yet out.
+   - Assign each one: driver (from a driver list with phones), truck (plate), trip number, or mark "Diambil" or "Ekspedisi {nama}".
+   - Add a manual DO (number, customer, address, items, sheets) for the A-/TS/TO series.
+   - Enter the cost ("biaya") as Kontrol DO does today.
+   - **Import Excel** in today's HO-group format stays as a fallback and for the transition.
+   - Every change is logged (who, when, from → to).
+2. **Gerbang (security), the rebuilt `/kirim`.**
+   - Per-guard PIN; "Selamat datang, {nama}".
+   - Today's plan grouped by truck: plate, driver, the DOs it carries with items and sheets.
+   - The guard ticks each DO actually on the truck, corrects plate or driver if different (logged as a change), confirms "Truk sudah keluar gerbang", and presses **Keluar**.
+   - The 2-minute undo, the hold and the stale rules of §22 stay as they are.
+   - "Diambil" DOs are also ticked out at the gate (no customer message; recorded for the dashboard and finance).
+3. **Dashboard (manager/PPIC).**
+   - Counters: today, out, still to send, queue, delayed.
+   - Queue sorted oldest first with days late; per-driver view; history by date.
+   - **HO actions** ("admin mode"): Tunda (new date or "belum pasti"), Kirim sekarang (override), Batalkan.
+4. **Sales.** Today's queue as Kontrol DO shows it: driver, click-to-call driver phone, driver-change alerts, out time, sheets and m². Filtered to the rep's own SOs, or all, by role.
+5. **Accounting (SPB).** Every DO marked out creates an SPB-expected row. Finance ticks "SPB diterima"; counters and oldest-outstanding list; a daily summary to Finance.
+
+### 23.6 Kabar Pesanan changes
+
+1. **MV3 trigger.** `do.created` no longer sends "Pengiriman dijadwalkan". It sends on `do.planned`: the DO is assigned to a truck or "Diambil" for a date. Key `do.planned:{do_id}:{plan_date}`.
+   - Re-planned to another date after MV3 went out: MV4 "Jadwal berubah".
+   - Driver or truck changed on the same date: no customer message.
+   - A DO created but never planned: nothing to the customer. It shows on the dashboard queue as "belum direncanakan" with its age.
+2. **MV3 wording.** "Dijadwalkan **keluar dari pabrik kami** pada {hari, tanggal}", because the commitment is the factory gate. For deliveries outside Jabodetabek, add "perjalanan ke lokasi Anda memerlukan waktu tambahan" (no fixed day count until agreed).
+3. **Ekspedisi variant (MV3 and MV5).**
+   - "Pesanan Anda akan diserahkan / telah diserahkan ke ekspedisi {nama} ({kontak bila ada}). Untuk jadwal tiba di lokasi Anda, silakan hubungi pihak ekspedisi."
+   - The plan's "Ekspedisi {nama}" choice is the source, because neither Selaras nor the Excel flags it today.
+4. **MV5 trigger.** The guard's **Keluar** (D13). Plate and driver come from the confirmed plan, as corrected at the gate.
+5. **Tunda.** Moves from /notify Pengiriman to the Dashboard's HO actions; same message (MV4).
+6. **13:00 reminder.** One message to the internal coordination group listing DOs planned for today and not yet out. Members of the group are an owner setting.
+7. **Order changes.** "Ubah pesanan" stays a category of the reply agent; it is forwarded to the **sales rep only**.
+8. **Status answers.** A fixed template from the latest state:
+   - before planning: "sedang diproses";
+   - planned: "dijadwalkan keluar {tgl}";
+   - out: "sudah dikirim {tgl}, truk {plat}".
+
+   Then the rep's contact.
+9. **Recipient.** "Nama penerima" on the SO is the greeting. Either the receiver's or the buyer's phone may be on the SO (both occur).
+
+### 23.7 Data model (additive)
+
+| Table | Holds |
+|---|---|
+| `do_plan` | One row per DO per planned date: `do_ref`, `source` (selaras, manual), `plan_date`, `mode` (antar, diambil, ekspedisi), `driver_id`, `vehicle_plate`, `trip`, `ekspedisi_name`, `ekspedisi_contact`, `biaya`, `status` (planned, out, delayed, cancelled), `created_by`, `updated_at` |
+| `do_plan_log` | Every change: field, from, to, who, when (feeds "Driver berubah") |
+| `do_manual` | Manual DOs not in Selaras: number, customer, phone, address, items, sheets, m² |
+| `drivers`, `vehicles` | Name and phone; plate, own or hired |
+| `gate_guards` | Name, PIN (salted hash), active |
+| `notify_departures` | Gains `guard_id` and `plan_id`; the typed `by_name` retires |
+| `spb_returns` | `do_ref`, `expected_since`, `received_at`, `received_by` |
+
+### 23.8 Excel and fallback
+
+- **Import:** the daily HO-group Excel. The column map is to be taken from a real file. A Drive-folder pickup can come later.
+- **Manual SOP:** the printed plan and gate checklist stay available. If LeadScout is down, the gate works on paper and the admin enters the exits afterwards. Exits entered later than the same day are recorded with no customer message (§22 stale rule).
+- **History:** export Kontrol DO's data once (DOs, drivers, SPB status) and import it, so the dashboard and SPB lists carry on without a gap.
+
+### 23.9 Test cases before go-live (dummy SOs)
+
+1. An SO still waiting on cutting: DO created, not planned for 5 days.
+2. Planned, then re-planned to another date.
+3. Driver changed on the day.
+4. Ekspedisi.
+5. Diambil.
+6. Partial delivery.
+7. DO cancelled and re-issued.
+8. A manual A- DO.
+9. Second trip (RIT2).
+10. Wrong press undone within 2 minutes.
+11. Security corrects the plate at the gate.
+12. Tunda with and without a date.
+13. A customer asks "sudah sampai mana?" at each stage.
+
+### 23.10 Rollout
+
+1. Build, then a parallel run of one week: Kontrol DO stays the system of record; LeadScout runs in shadow from the same plan and is compared daily.
+2. Switch: the admin plans in LeadScout only, security uses Gerbang, finance uses SPB.
+3. Retire the Lovable app (read-only for a month, then off).
+
+### 23.11 Open items
+
+- **Verify the four locked Kontrol DO pages** (§23.3 last column) before WP-9a.
+- What "biaya" is, and who may see it.
+- SPB: exact definition and who ticks it.
+- Coordination group members (about six; PPIC and Pak Aris named) and the HO person who holds Tunda.
+- Who issues guard PINs (Pak Amin).
+- MV3 notice length: truck assignment usually happens the day before. If contractors need more, a separate "siap dikirim mulai {tgl}" can be added later.
+- Message to customers outside Jabodetabek: transit wording.
+
+### 23.12 Work packages
+
+| WP | Scope |
+|---|---|
+| 9a | Verify Kontrol DO pages; take a real Excel; export its history |
+| 9b | Data model (§23.7); drivers and vehicles lists; manual DO |
+| 9c | Rencana Kirim page; Excel import; change log |
+| 9d | Gerbang page with per-guard PINs (replaces `/kirim`); `do.departed` from the gate |
+| 9e | Dashboard with HO actions (Tunda, kirim sekarang, batalkan) |
+| 9f | Sales and Accounting (SPB) pages |
+| 9g | Kabar Pesanan: MV3 on `do.planned`, new wording, ekspedisi variant, status templates, 13:00 to the group, order changes to sales only |
+| 9h | Test cases (§23.9), parallel run, history import, switch, retire Lovable |
 
 ---
 
@@ -1080,3 +1260,8 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | 2026-11-23 | Customer replies are classified by an agent and routed to the rep with a summary; the customer gets an automated-service notice plus the rep's contact card; the agent never answers or agrees to anything (§21.4) | Owner |
 | 2026-11-23 | Reschedule requests: routed as `ubah_jadwal`, predictive messages held, new date confirmed only by an XTable `sj_date` edit (Tunda as fallback) (§21.5) | Owner; `sj_date` edit check pending |
 | 2026-12-04 | "Sedang dikirim" only after the factory confirms the goods HAVE LEFT: a "Sudah dikirim" button on a separate phone page /kirim with its own PIN; plate number required, driver optional, "Truk sudah keluar gerbang?" confirmation; 2-minute undo. XTable vehicle/driver fields no longer trigger it. The 08:00 "dikirim hari ini" message is turned off. Supersedes the 2026-11-23 departure row (§22) | Owner |
+| 2026-12-10 | D11: Kontrol DO (Lovable) is rebuilt inside LeadScout with full functionality, fed by Selaras, wired to Kabar Pesanan; the Lovable app retires after a parallel run (§23) | Owner |
+| 2026-12-10 | D12: "Pengiriman dijadwalkan" is sent when the warehouse admin assigns the DO to a truck/driver for a date, not when the DO is created (§23.6) | Owner |
+| 2026-12-10 | D13: Security presses the exit at the gate against the pre-filled plan and corrects it if different; supersedes the factory typing plate/driver (§22) | Owner |
+| 2026-12-10 | D14: One PIN per guard; the PIN identifies the guard (§23.5) | Owner |
+| 2026-12-10 | Order changes forwarded to sales only; 13:00 reminder to one internal group; Tunda is one HO action; status answers are templates; "tanggal belum pasti" internal only (§23.2) | PPIC session |
