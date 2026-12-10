@@ -178,6 +178,10 @@ export class GatewayAdmin {
   check(pns: string[]): Promise<{ pn: string; on_whatsapp: boolean; jid?: string; lid?: string }[]> {
     return this.call("POST", "/check", { pns });
   }
+  /** Groups the linked number is in (§23.6.6). */
+  groups(): Promise<{ jid: string; name: string; participants: number }[]> {
+    return this.call("GET", "/groups");
+  }
 }
 
 /** The gateway's address and secret are set: it can be linked and checked. */

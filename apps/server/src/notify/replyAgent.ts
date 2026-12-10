@@ -184,7 +184,17 @@ const HEADER: Record<Category, string> = {
   ack: "💬 *PESAN PELANGGAN*",
 };
 
-export function customerNotice(repName: string | null, category: Category): string {
+export function customerNotice(repName: string | null, category: Category, status?: string[] | null): string {
+  if (category === "status" && status?.length) {
+    // §23.6.8: a status question gets the latest state from a fixed template, then the rep.
+    return [
+      "Terima kasih, pesan Anda sudah kami terima. Nomor ini adalah *layanan otomatis* PT Kencana Panelindo.",
+      status.join("\n"),
+      repName
+        ? `Untuk pertanyaan lebih lanjut, silakan hubungi *${repName}*, sales yang menangani pesanan Anda, melalui kontak berikut.`
+        : "Untuk pertanyaan lebih lanjut, tim sales kami akan segera menghubungi Anda.",
+    ].join("\n\n");
+  }
   const parts = [
     "Terima kasih, pesan Anda sudah kami terima. Nomor ini adalah *layanan otomatis* PT Kencana Panelindo dan tidak dipantau langsung. " +
       (repName
@@ -228,6 +238,47 @@ export function repMessage(o: {
 }
 
 // ── Context ──────────────────────────────────────────────────────────────────
+
+/**
+ * §23.6.8 status answer, one line per live DO of the SO, from the latest state:
+ * out of the gate ("sudah dikirim {tgl}, truk {plat}"), planned ("dijadwalkan
+ * keluar {tgl}"), else "sedang diproses". Never a guess: no plan, no date.
+ */
+export async function statusLines(db: AnySql, soNo: string, today: string): Promise<string[]> {
+  const [k] = await db<{ plan: boolean; src: string | null }[]>`
+    select to_regclass('kd_plan') is not null as plan, (select to_jsonb(s) ->> 'schedule_source' from notify_settings s where id = 1) as src`;
+  const planMode = k?.src === "plan";
+  const dos = await db<{ no_sj: string | null; departed_on: string | null; plate: string | null; eff: string | null; pickup: boolean }[]>`
+    select d.no_sj, to_char(s.departed_on, 'YYYY-MM-DD') as departed_on, s.departed_plate as plate,
+           to_char(case when s.do_id is null then d.sj_date when s.tbd then null else s.sched_date end, 'YYYY-MM-DD') as eff,
+           coalesce(d.cara_kirim, '') ~* 'ambil' as pickup
+      from erp_do_header d left join notify_dispatch s on s.do_id = d.id
+     where d.so_no = ${soNo} and d.deleted_at is null and lower(coalesce(d.cancel_order, '')) <> 'yes'
+       and coalesce(d.sj_date, ${today}::date) >= ${today}::date - 14
+     order by d.sj_date nulls last, d.id`;
+  const plans = new Map<string, { status: string; date: string | null; mode: string; eks: string | null }>();
+  if (k?.plan) {
+    const ps = await db<{ no_do: string; status: string; date: string | null; mode: string; eks: string | null }[]>`
+      select no_do, status, to_char(plan_date, 'YYYY-MM-DD') as date, mode, ekspedisi_name as eks
+        from kd_plan where so_no = ${soNo} and source = 'selaras' and status <> 'cancelled'`;
+    for (const p of ps) plans.set(p.no_do, p);
+  }
+  if (!dos.length) return [`Pesanan *${soNo}* sedang kami proses.`];
+  const lines = dos.map((d: any) => {
+    const sj = d.no_sj ?? "-";
+    if (d.departed_on) return `• DO ${sj}: sudah dikirim ${formatDateId(d.departed_on)}${d.plate ? `, truk ${d.plate}` : ""}.`;
+    const p = plans.get(sj);
+    if (p?.status === "planned" && p.date) {
+      if (p.mode === "diambil") return `• DO ${sj}: siap diambil ${formatDateId(p.date)}.`;
+      if (p.mode === "ekspedisi") return `• DO ${sj}: dijadwalkan keluar dari pabrik kami ${formatDateId(p.date)}, diserahkan ke ekspedisi${p.eks ? ` ${p.eks.replace(/^ekspedisi\s+/i, "")}` : ""}.`;
+      return `• DO ${sj}: dijadwalkan keluar dari pabrik kami ${formatDateId(p.date)}.`;
+    }
+    // Before §23's cut-over the customer was given the DO's date; after it, only a plan is a date.
+    if (!planMode && !p && d.eff) return `• DO ${sj}: dijadwalkan ${d.pickup ? "diambil" : "dikirim"} ${formatDateId(d.eff)}.`;
+    return `• DO ${sj}: sedang kami proses.`;
+  });
+  return [`Status pesanan *${soNo}*:`, ...lines];
+}
 
 /** The customer's open orders: SOs told to this number in 60 days, plus the one the reply matched. */
 export async function openOrders(db: AnySql, phone: string, soNo: string | null, today: string): Promise<OpenOrder[]> {
@@ -454,7 +505,8 @@ export async function handleBurst(
   const always = result.category === "komplain" || result.category === "ubah_jadwal";
   if (c?.consent_state !== "opted_out" && (always || (recent?.n ?? 0) === 0)) {
     const card = rep?.phone && rep.name ? { name: rep.name, phone: rep.phone } : null;
-    const text = customerNotice(card ? card.name : null, result.category);
+    const status = result.category === "status" && soNo ? await statusLines(db, soNo, today) : null;
+    const text = customerNotice(card ? card.name : null, result.category, status);
     const key = `system:auto_reply:${caseId}`;
     const r = await ch.send({ to: phone, text, idempotencyKey: key });
     await record(db, ch.mode, "auto_reply", soNo, "customer", phone, text, r, key, { meta: { case_id: caseId } });

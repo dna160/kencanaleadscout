@@ -220,7 +220,7 @@
       <h1>Kabar Pesanan</h1>
       <div class="sub">Notifikasi status pesanan ke pelanggan via WhatsApp</div>
     </div>
-    <div style="display:flex;gap:14px;align-items:center"><a href="/kirim" target="_blank" rel="noopener">Halaman gudang /kirim ↗</a><a href="/">← Beranda</a></div>
+    <div style="display:flex;gap:14px;align-items:center"><a href="/kontrol-do" target="_blank" rel="noopener">Kontrol DO ↗</a><a href="/">← Beranda</a></div>
   </div>
 </header>
 
@@ -284,7 +284,7 @@
         <button class="btn ghost sm" id="shipReload" type="button">Muat ulang</button>
       </h2>
       <div class="body">
-        <p style="margin:0 0 6px;font-size:13px;line-height:1.5"><b>1 · Dijadwalkan</b> terkirim saat DO dibuat. <b>2 · Sedang dikirim</b> terkirim saat gudang menekan <b>Sudah dikirim</b> di halaman <a href="/kirim" target="_blank" rel="noopener">/kirim</a> setelah truk keluar (dengan no. polisi truk). Bila jadwal bergeser, ubah tanggal DO di XTable, atau tandai <b>Tunda</b> di sini.</p>
+        <p style="margin:0 0 6px;font-size:13px;line-height:1.5"><b>1 · Dijadwalkan</b> terkirim saat DO dibuat (atau, setelah peralihan Kontrol DO, saat DO direncanakan ke truk/tanggal). <b>2 · Sedang dikirim</b> terkirim saat satpam menekan <b>Keluar</b> di <a href="/kontrol-do#gerbang" target="_blank" rel="noopener">Kontrol DO › Gerbang</a>. Bila jadwal bergeser, tandai <b>Tunda</b> di Kontrol DO › Dashboard (atau di sini).</p>
         <p class="muted" id="shipNote" style="margin:0"></p>
         <div class="kv" id="shipKv" style="margin-top:10px"></div>
       </div>
@@ -411,11 +411,29 @@
     <div class="card">
       <h2>Pengiriman &amp; balasan</h2>
       <div class="body" id="dlvCfg">
-        <p style="margin:0 0 6px;font-weight:700;font-size:13px">"Sedang dikirim": halaman gudang <a href="/kirim" target="_blank" rel="noopener">/kirim</a></p>
+        <p style="margin:0 0 6px;font-weight:700;font-size:13px">Kontrol DO <a href="/kontrol-do" target="_blank" rel="noopener">/kontrol-do ↗</a></p>
         <div class="row">
-          <label class="fld" style="flex:0 0 220px;min-width:180px">PIN halaman gudang<input id="cfgFactoryPin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4–8 angka" maxlength="8" /><small id="cfgFactoryPinNote">Kosongkan untuk tidak mengubah.</small></label>
+          <label class="fld" style="flex:1;min-width:240px">"Dijadwalkan" dikirim saat
+            <select id="cfgSchedSrc" class="sel">
+              <option value="do_created">DO dibuat di Selaras (seperti sebelumnya)</option>
+              <option value="plan">DO direncanakan di Kontrol DO (setelah peralihan)</option>
+            </select>
+            <small>Pindahkan ke "direncanakan" saat admin gudang sudah merencanakan semua DO di Kontrol DO, bukan lagi di aplikasi lama.</small></label>
         </div>
-        <p class="muted" style="margin:4px 0 8px">Gudang membuka /kirim di HP, memasukkan PIN, lalu menekan <b>Sudah dikirim</b> setelah truk keluar gerbang. Pelanggan dikabari 2 menit kemudian (bisa dibatalkan selama itu).</p>
+        <div class="row" style="align-items:flex-end">
+          <label class="fld" style="flex:1;min-width:240px">Grup koordinasi (pengingat jam di bawah)
+            <select id="cfgGroup" class="sel"><option value="">Tidak ada: kirim ke nomor kontak</option></select>
+            <small id="cfgGroupNote">Grup WhatsApp tempat nomor notifikasi menjadi anggota.</small></label>
+          <button class="btn ghost sm" id="cfgGroupLoad" type="button" style="margin-bottom:18px">Muat grup</button>
+        </div>
+        <p style="margin:8px 0 6px;font-size:13px">PIN halaman Kontrol DO <span class="muted">(kosongkan untuk tidak mengubah; satpam diberi PIN masing-masing oleh manager di Dashboard)</span></p>
+        <div class="grid" id="kdPins">
+          <label class="fld">Admin gudang (Rencana Kirim)<input data-kdpin="admin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4–8 angka" maxlength="8" /><small data-kdnote="admin"></small></label>
+          <label class="fld">Manager (Dashboard)<input data-kdpin="manager" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4–8 angka" maxlength="8" /><small data-kdnote="manager"></small></label>
+          <label class="fld">Sales (DO Harian)<input data-kdpin="sales" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4–8 angka" maxlength="8" /><small data-kdnote="sales"></small></label>
+          <label class="fld">Accounting (SPB)<input data-kdpin="accounting" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4–8 angka" maxlength="8" /><small data-kdnote="accounting"></small></label>
+        </div>
+        <p class="muted" style="margin:4px 0 8px" id="kdGuardsNote"></p>
         <div class="row" style="align-items:center">
           <label class="chk" style="flex:1"><input type="checkbox" id="cfgMorning" /> Pesan pagi "dijadwalkan dikirim hari ini" (biasanya mati)</label>
           <label class="fld" style="flex:0 0 120px;min-width:110px">Jam<select id="cfgMorningHour" class="sel"></select></label>
@@ -431,7 +449,7 @@
           <label class="fld" style="flex:0 0 160px;min-width:140px">Jam pengingat (WIB)<select id="remHour" class="sel"></select></label>
           <label class="fld">Nomor tambahan (opsional, pisahkan dengan koma)<input id="remNumbers" type="text" inputmode="tel" autocomplete="off" placeholder="0812-…, 0813-…" /></label>
         </div>
-        <p class="muted" style="margin:4px 0 0">Sekali sehari pada jam ini, surat jalan hari ini yang belum ditandai "Sudah dikirim" (dan tidak ditunda) dikirim ke Sales Admin, gudang, dan nomor tambahan. Pelanggan tidak menerima apa pun dari pengingat ini.</p>
+        <p class="muted" style="margin:4px 0 0">Sekali sehari pada jam ini, daftar DO hari ini yang belum keluar gerbang dikirim ke grup koordinasi (bila dipilih di atas dan "Dijadwalkan" sudah dari Kontrol DO), atau ke Sales Admin, gudang, dan nomor tambahan. Pelanggan tidak menerima apa pun dari pengingat ini.</p>
         <p style="margin:14px 0 6px;font-weight:700;font-size:13px">Balasan pelanggan</p>
         <div class="row" style="align-items:center">
           <label class="chk" style="flex:1"><input type="checkbox" id="cfgAgent" /> Agen memilah balasan (komplain, ubah jadwal, …) dan meneruskannya ke sales dengan ringkasan</label>
@@ -1260,7 +1278,7 @@
     $("shipNote").textContent = (SHIP.mode === "on" ? "Mode LIVE: pelanggan dikabari (sales mendapat salinan untuk perubahan jadwal)."
       : SHIP.mode === "shadow" ? "Mode SHADOW: contoh pesannya hanya dikirim ke sales."
       : "Mode MATI: tidak ada pesan yang dikirim.") +
-      (st.factoryPinSet ? "" : " PIN halaman gudang /kirim belum diatur (Konfigurasi).") +
+      (st.kdGuards ? "" : " Belum ada satpam terdaftar di Kontrol DO (Dashboard › Satpam).") +
       (st.morningNotice ? ` Pesan pagi "dikirim hari ini": pukul ${hh(st.morningHour)}.` : "") +
       (st.remindHour >= 0 ? ` Pengingat yang belum berangkat: pukul ${hh(st.remindHour)} WIB.` : " Pengingat dimatikan.") +
       " Pengambilan sendiri (di Ambil) tidak masuk daftar ini.";
@@ -1310,8 +1328,17 @@
       const st = (await api("/api/notify/dispatch")).settings;
       $("remHour").value = String(st.remindHour);
       $("remNumbers").value = st.remindNumbers.map(localNo).join(", ");
-      $("cfgFactoryPin").value = "";
-      $("cfgFactoryPinNote").textContent = st.factoryPinSet ? "Sudah diatur. Isi untuk mengganti, kosongkan untuk tidak mengubah." : "Belum diatur: gudang belum bisa membuka /kirim.";
+      $("cfgSchedSrc").value = st.scheduleSource || "do_created";
+      const gsel = $("cfgGroup");
+      if (st.coordGroupJid && ![...gsel.options].some((o) => o.value === st.coordGroupJid)) {
+        gsel.insertAdjacentHTML("beforeend", `<option value="${esc(st.coordGroupJid)}">${esc(st.coordGroupName || st.coordGroupJid)}</option>`);
+      }
+      gsel.value = st.coordGroupJid || "";
+      document.querySelectorAll("[data-kdpin]").forEach((i) => { i.value = ""; });
+      document.querySelectorAll("[data-kdnote]").forEach((n) => {
+        n.textContent = (st.kdRoles || {})[n.dataset.kdnote] ? "Sudah diatur." : "Belum diatur: halaman ini belum bisa dibuka.";
+      });
+      $("kdGuardsNote").textContent = st.kdGuards ? `${st.kdGuards} satpam aktif dengan PIN masing-masing.` : "Belum ada satpam: manager menambahkannya di Kontrol DO › Dashboard › Satpam.";
       $("cfgMorning").checked = st.morningNotice;
       $("cfgMorningHour").value = String(st.morningHour);
       $("cfgAdmin").value = st.salesAdminNumber ? localNo(st.salesAdminNumber) : "";
@@ -1324,6 +1351,16 @@
         : "Mati = balasan diteruskan apa adanya, seperti sebelumnya.";
     } catch { /* database unavailable: leave the form empty */ }
   }
+  $("cfgGroupLoad").addEventListener("click", async () => {
+    try {
+      const { groups } = await api("/api/notify/groups");
+      const g = $("cfgGroup"), cur = g.value;
+      g.innerHTML = '<option value="">Tidak ada: kirim ke nomor kontak</option>' +
+        groups.map((x) => `<option value="${esc(x.jid)}">${esc(x.name || x.jid)} (${x.participants} anggota)</option>`).join("");
+      g.value = cur;
+      $("cfgGroupNote").textContent = groups.length ? `${groups.length} grup. Pilih lalu Simpan.` : "Nomor notifikasi belum menjadi anggota grup mana pun.";
+    } catch (e) { toast(e.message + tokenHint()); }
+  });
   $("saveRem").addEventListener("click", async () => {
     const remindNumbers = $("remNumbers").value.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
     const body = {
@@ -1332,10 +1369,16 @@
       salesAdminNumber: $("cfgAdmin").value, warehouseNumber: $("cfgWarehouse").value, escalationNumber: $("cfgEscalation").value,
       replyAgent: $("cfgAgent").checked, replyDebounceS: Number($("cfgDebounce").value || 90),
     };
-    const pin = $("cfgFactoryPin").value.trim();
-    if (pin) body.factoryPin = pin;
+    body.scheduleSource = $("cfgSchedSrc").value;
+    const g = $("cfgGroup");
+    body.coordGroupJid = g.value;
+    body.coordGroupName = g.value ? g.options[g.selectedIndex].textContent.replace(/ \(\d+ anggota\)$/, "") : "";
     try {
       await api("/api/notify/dispatch/settings", { method: "PUT", body: JSON.stringify(body) });
+      for (const i of document.querySelectorAll("[data-kdpin]")) {
+        const pin = i.value.trim();
+        if (pin) await api("/api/kd/access", { method: "PUT", body: JSON.stringify({ role: i.dataset.kdpin, pin }) });
+      }
       toast("Pengaturan disimpan.");
       loadRemind();
     } catch (e) { toast(e.message + tokenHint()); }

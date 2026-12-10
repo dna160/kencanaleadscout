@@ -28,6 +28,7 @@ export type EventType =
   | "do.cancelled"
   | "so.late"
   | "do.rescheduled" // staff mark or Selaras sj_date edit (notify/dispatch.ts)
+  | "do.planned" // Kontrol DO: the warehouse admin planned the DO for a date (kontrol/plan.ts, PRD §23)
   | "do.departed"; // the factory's "Sudah dikirim" on /kirim (notify/factory.ts, PRD §22)
 export type EventSource = "erp-mirror" | "erp-webhook" | "manual";
 

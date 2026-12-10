@@ -75,8 +75,8 @@ describe("dispatch messages (pure)", () => {
     const rows = Array.from({ length: 27 }, (_, i) => ({ sjNo: `KP/DO-${i}`, soNo: `SO.${i}`, customer: "TOKO" }));
     const t = renderDispatchReminder("2026-11-17", rows, false);
     expect(t).toContain("belum tercatat berangkat");
-    expect(t).toContain("belum ditandai \"Sudah dikirim\" oleh gudang");
-    expect(t).toContain("/kirim");
+    expect(t).toContain("belum ditekan \"Keluar\" di gerbang");
+    expect(t).toContain("Kontrol DO › Gerbang");
     expect(t).toContain("Selasa, 17 November 2026");
     expect(t).toContain("• KP/DO-0 — SO.0 — TOKO");
     expect(t).toContain("• dan 2 lainnya");

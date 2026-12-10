@@ -4,7 +4,9 @@ package main
 // needs `x-gateway-secret`.
 //
 //	POST /send        {to_pn, text, idempotency_key} → {message_id, queued}
+//	                  (to_pn may be a group JID, …@g.us, for internal messages)
 //	POST /check       {pns: []}                      → [{pn, on_whatsapp, jid, lid?}]
+//	GET  /groups                                     → [{jid, name, participants}]
 //	GET  /health                                     → {connected, logged_in, jid, queue_depth, sent_today}
 //	GET  /pair                                       → {paired, jid?, qr?, expires_in?}
 //	POST /pair/phone  {phone}                        → {code}
@@ -66,6 +68,7 @@ func (a *API) Routes() *http.ServeMux {
 	})
 	mux.HandleFunc("POST /send", a.authed(a.send))
 	mux.HandleFunc("POST /check", a.authed(a.check))
+	mux.HandleFunc("GET /groups", a.authed(a.groups))
 	mux.HandleFunc("GET /health", a.authed(a.health))
 	mux.HandleFunc("GET /pair", a.authed(a.pair))
 	mux.HandleFunc("POST /pair/phone", a.authed(a.pairPhone))
@@ -93,8 +96,8 @@ func (a *API) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Text = strings.TrimSpace(req.Text)
-	if _, err := pnJID(req.ToPN); err != nil || !strings.HasPrefix(req.ToPN, "+") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "to_pn must be E.164, e.g. +6281234567890"})
+	if _, err := pnJID(req.ToPN); err != nil || !(strings.HasPrefix(req.ToPN, "+") || isGroupJID(req.ToPN)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "to_pn must be E.164, e.g. +6281234567890, or a group JID …@g.us"})
 		return
 	}
 	var media []byte
@@ -207,4 +210,19 @@ func (a *API) pairPhone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"code": code})
+}
+
+func (a *API) groups(w http.ResponseWriter, r *http.Request) {
+	if !a.WA.LoggedIn() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "not paired"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	gs, err := a.WA.Groups(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, gs)
 }

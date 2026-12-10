@@ -1003,7 +1003,7 @@ All six work packages are built and on main, in the order above (commits `500294
 
 ---
 
-## 23. Owner review 2026-12-10: Kontrol DO moves into LeadScout (specified, not built)
+## 23. Owner review 2026-12-10: Kontrol DO moves into LeadScout (built 2026-12-10; cut-over pending)
 
 **Sources.**
 - PPIC working session, 10 Dec 2026 (Plaud, 73 min: PPIC, warehouse operations, Pak Aris online).
@@ -1179,6 +1179,37 @@ One area in LeadScout, **Kontrol DO**, with a page per role. Each page has its o
 | 9g | Kabar Pesanan: MV3 on `do.planned`, new wording, ekspedisi variant, status templates, 13:00 to the group, order changes to sales only |
 | 9h | Test cases (§23.9), parallel run, history import, switch, retire Lovable |
 
+### 23.13 Build status (2026-12-10)
+
+Built: 9b–9g, and the §23.9 cases as automated tests (`apps/server/test/kontrol.test.ts`). Not built: 9a (needs the owner) and the 9h rollout steps.
+
+**Where it lives.**
+- One page, `/kontrol-do`, with five views: `#rencana` (admin gudang), `#gerbang` (satpam), `#dashboard` (manager/HO), `#sales` (DO Harian), `#spb` (accounting). `/kirim` now redirects to `#gerbang`.
+- Each view has its own PIN, set in /notify → Konfigurasi. Guards get personal PINs from the Dashboard's Satpam tab. The /notify admin token opens every view.
+- Code: `src/kontrol/` (plan, gate, Excel import), `src/routes/kontrol.ts`, `src/db/migrateKontrol.ts`.
+
+**The cut-over switch (D12).**
+- /notify → Konfigurasi → "Dijadwalkan dikirim saat".
+- **DO dibuat** (the default, as before §23): "Pengiriman dijadwalkan" still goes out from `do.created`. Plans are recorded but tell nobody. This is the parallel-run setting.
+- **DO direncanakan**: `do.created` is recorded as skipped (`awaiting_plan`), and MV3 goes out on the first plan that names a driver or truck (antar), an ekspedisi, or "Diambil". In this mode:
+  - a re-plan to another date, and Tunda, send MV4;
+  - Selaras `sj_date` edits are no longer swept into MV4;
+  - the 13:00 reminder lists today's plans not yet out, sent to the coordination group.
+- **MV5 ("sedang dikirim") comes from the guard's Keluar in both modes.** The factory /kirim button is retired.
+
+**Deviations from §23.7, each deliberate.**
+- **Tables.** Tables are prefixed `kd_` (`kd_plan`, `kd_plan_log`, `kd_manual_do`, `kd_drivers`, `kd_vehicles`, `kd_guards`, `kd_access`, `kd_spb`).
+- **One row per DO.** `kd_plan` keeps one current row per DO. The date history is in `kd_plan_log`, which also feeds "Driver berubah".
+- **Gate exits without a message.** "Diambil" exits and manual DOs send no customer message. Both still create an SPB row.
+- **Ekspedisi name.** The "Ekspedisi" prefix is dropped from the name in messages.
+- **Transit line.** The outside-Jabodetabek line is added only when the address names a place outside Jabodetabek and nothing inside it.
+- **Status answers.** They use the §23.6.8 template. They follow the existing once-per-24-hours rule for automated notices; the rep still gets every message.
+
+**Still open (owner).** All of §23.11, plus:
+- the real HO Excel, to confirm the column map (the importer matches headers by name and previews before applying);
+- picking the coordination group (Konfigurasi → "Muat grup"; the notification number must be a member);
+- setting the four page PINs and the guards' PINs.
+
 ---
 
 ## Appendix A — Selaras field reference (verified 2026-11-10)
@@ -1232,10 +1263,10 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | Shadow, replies | `GET /api/notify/shadow?days=`, `GET /api/notify/inbound` |
 | Pesan tab | `GET /api/notify/chats?q=` (with the latest agent case), `GET /api/notify/chats/:phone` (with `cases`), `POST /api/notify/chats/:phone/read`, `POST /api/notify/chats/:phone/reply` [token], `POST /api/notify/cases/:id/handled` {handled} [token], `GET /api/notify/media/:id` |
 | Gateway | `POST /api/notify/wa-events` (gateway secret); `GET /api/notify/gateway/pair`, `GET /api/notify/gateway/pair-svg`, `POST /api/notify/gateway/pair-phone` [token] |
-| Pengiriman (§20, §21) | `GET /api/notify/dispatch?date=` (rows + settings), `POST /api/notify/dispatch/mark` {doIds, action: delayed, date?} [token], `POST /api/notify/dispatch/undo` {doId} [token], `PUT /api/notify/dispatch/settings` (partial: remindHour, remindNumbers, factoryPin, morningNotice, morningHour, salesAdminNumber, warehouseNumber, escalationNumber, replyAgent, replyDebounceS) [token], `POST /api/notify/holds/:id/keep` [token] |
-| Factory /kirim (§22) | `GET /kirim` (page), `GET /api/kirim/today`, `POST /api/kirim/:doId/sent` {plate, driver?, by}, `POST /api/kirim/departures/:id/undo` {by} — all [PIN in `x-kirim-pin`; 8 wrong PINs per IP per 10 min → 429] |
+| Pengiriman (§20, §21) | `GET /api/notify/dispatch?date=` (rows + settings), `POST /api/notify/dispatch/mark` {doIds, action: delayed, date?} [token], `POST /api/notify/dispatch/undo` {doId} [token], `PUT /api/notify/dispatch/settings` (partial: remindHour, remindNumbers, scheduleSource, coordGroupJid, coordGroupName, morningNotice, morningHour, salesAdminNumber, warehouseNumber, escalationNumber, replyAgent, replyDebounceS) [token], `POST /api/notify/holds/:id/keep` [token] |
+| Kontrol DO (§23) | `GET /kontrol-do` (page; `/kirim` redirects to `#gerbang`), `GET /api/kd/status`. Role views send `x-kd-role` + `x-kd-pin`; writes record `x-kd-actor`; the admin token opens all; 8 wrong PINs per IP per 10 min → 429. **Admin/manager:** `GET /api/kd/queue?date=`, `GET /api/kd/log?doRef=`, `POST /api/kd/plan` {doRefs, date, mode, driver?, driverPhone?, plate?, trip?, ekspedisiName?, ekspedisiContact?, biaya?, note?}, `POST /api/kd/manual`, `POST /api/kd/drivers`, `POST /api/kd/vehicles`, `POST /api/kd/import?date=&apply=1` (multipart; without `apply` = preview), `POST /api/kd/tunda` {doRef, date\|null}, `POST /api/kd/kirim-sekarang` {doRef}, `POST /api/kd/batal` {doRef, reason?}. **Manager:** `GET/POST /api/kd/guards`. **Accounting:** `GET/POST /api/kd/spb`. **Gate** (guard's own PIN in `x-kd-pin`): `GET /api/kd/gate`, `POST /api/kd/gate/exit` {planIds, plate?, driver?}, `POST /api/kd/gate/undo/:departureId`. **Token:** `PUT /api/kd/access` {role, pin\|null}, `GET /api/notify/groups` |
 | Order backbone | `GET /api/orders/events?so_no=&type=`, `GET /api/orders/sync-status`, `GET /api/orders/do-timing` (aggregate DO timing, counts only) [token], `POST /api/erp/webhook` (HMAC) |
-| wa-gateway | `POST /send` (text, `image_b64`, or `contact: {name, phone}`), `POST /check`, `GET /health`, `GET /pair`, `POST /pair/phone`, `GET /healthz` — see `apps/wa-gateway/README.md` |
+| wa-gateway | `POST /send` (text, `image_b64`, or `contact: {name, phone}`; `to_pn` may be a group JID `…@g.us` for internal messages), `GET /groups`, `POST /check`, `GET /health`, `GET /pair`, `POST /pair/phone`, `GET /healthz` — see `apps/wa-gateway/README.md` |
 
 ## Appendix E — Decision log
 
@@ -1265,3 +1296,4 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | 2026-12-10 | D13: Security presses the exit at the gate against the pre-filled plan and corrects it if different; supersedes the factory typing plate/driver (§22) | Owner |
 | 2026-12-10 | D14: One PIN per guard; the PIN identifies the guard (§23.5) | Owner |
 | 2026-12-10 | Order changes forwarded to sales only; 13:00 reminder to one internal group; Tunda is one HO action; status answers are templates; "tanggal belum pasti" internal only (§23.2) | PPIC session |
+| 2026-12-10 | §23 built behind a switch: "Dijadwalkan" stays on DO creation until the owner flips Konfigurasi to "DO direncanakan" at the cut-over; the gate's Keluar replaces /kirim at once (§23.13) | Build |

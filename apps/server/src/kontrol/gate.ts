@@ -1,0 +1,389 @@
+/**
+ * Kontrol DO — the gate (PRD §23.5.2, D13/D14) and the SPB checklist (§23.5.5).
+ *
+ * Security sees today's plan grouped by truck (driver, plate, trip), ticks the
+ * DOs actually on the truck, corrects the plate or driver when different (a
+ * logged plan change), confirms "Truk sudah keluar gerbang" and presses
+ * Keluar. Each DO let out is a `notify_departures` row (guard, plan) and, for
+ * a Selaras delivery, the event `do.departed:{do_id}:g{departure id}` (source
+ * `gate`) that tells the customer "sedang dikirim" after the 2-minute hold.
+ * A pickup (Diambil) is ticked out too but tells the customer nothing.
+ *
+ * Every DO let out expects its SPB (signed delivery receipt) back; Finance
+ * ticks it received.
+ */
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { Sql } from "../db/client.js";
+import { insertEvents } from "../events/store.js";
+import { DispatchError } from "../notify/dispatch.js";
+import { normalizePlate } from "../notify/factory.js";
+import { wibDate } from "../notify/rules.js";
+import { ensureDriver, ensureVehicle, isManualRef, type PlanMode } from "./plan.js";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type AnySql = Sql | any;
+
+const SENT = ["sent", "queued", "stubbed"];
+
+// ── PINs ─────────────────────────────────────────────────────────────────────
+
+export const ROLES = ["admin", "manager", "sales", "accounting"] as const;
+export type Role = (typeof ROLES)[number];
+export const PIN_RE = /^\d{4,8}$/;
+
+const hash = (pin: string, salt: string) => createHash("sha256").update(`${salt}:${pin}`).digest("hex");
+const sameHash = (a: string, b: string) => {
+  const x = Buffer.from(a, "hex");
+  const y = Buffer.from(b, "hex");
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+export async function setRolePin(db: AnySql, role: Role, pin: string | null): Promise<void> {
+  if (pin === null) {
+    await db`delete from kd_access where role = ${role}`;
+    return;
+  }
+  if (!PIN_RE.test(pin)) throw new DispatchError("PIN harus 4–8 angka.");
+  const salt = randomBytes(16).toString("hex");
+  await db`
+    insert into kd_access (role, pin_hash, pin_salt) values (${role}, ${hash(pin, salt)}, ${salt})
+    on conflict (role) do update set pin_hash = excluded.pin_hash, pin_salt = excluded.pin_salt, updated_at = now()`;
+}
+
+export async function rolesSet(db: AnySql): Promise<Record<Role, boolean>> {
+  const rows = await db<{ role: Role }[]>`select role from kd_access`;
+  const set = new Set(rows.map((r: { role: Role }) => r.role));
+  return Object.fromEntries(ROLES.map((r) => [r, set.has(r)])) as Record<Role, boolean>;
+}
+
+export async function checkRolePin(db: AnySql, role: Role, pin: string | undefined): Promise<"ok" | "wrong" | "unset"> {
+  const [a] = await db<{ h: string; s: string }[]>`select pin_hash as h, pin_salt as s from kd_access where role = ${role}`;
+  if (!a) return "unset";
+  if (!pin) return "wrong";
+  return sameHash(hash(pin, a.s), a.h) ? "ok" : "wrong";
+}
+
+export interface Guard {
+  id: string;
+  name: string;
+}
+
+/** D14: the PIN says who the guard is. */
+export async function guardByPin(db: AnySql, pin: string | undefined): Promise<Guard | null> {
+  if (!pin) return null;
+  const guards = await db<{ id: string; name: string; h: string; s: string }[]>`
+    select id::text, name, pin_hash as h, pin_salt as s from kd_guards where active`;
+  for (const g of guards) if (sameHash(hash(pin, g.s), g.h)) return { id: g.id, name: g.name };
+  return null;
+}
+
+export async function listGuards(db: AnySql): Promise<{ id: string; name: string; active: boolean }[]> {
+  return db`select id::text, name, active from kd_guards order by active desc, name`;
+}
+
+/** Add a guard or change a guard's PIN. PINs must differ between active guards (the PIN is the identity). */
+export async function saveGuard(db: AnySql, g: { id?: string | null; name: string; pin?: string | null; active?: boolean }): Promise<{ id: string }> {
+  const name = g.name.trim().replace(/\s+/g, " ").slice(0, 60);
+  if (!name) throw new DispatchError("Nama satpam wajib diisi.");
+  if (g.pin != null && !PIN_RE.test(g.pin)) throw new DispatchError("PIN harus 4–8 angka.");
+  if (g.pin) {
+    const other = await guardByPin(db, g.pin);
+    if (other && other.id !== g.id) throw new DispatchError("PIN ini sudah dipakai satpam lain. Pilih PIN lain.", 409);
+  }
+  if (!g.id) {
+    if (!g.pin) throw new DispatchError("PIN wajib diisi untuk satpam baru.");
+    const salt = randomBytes(16).toString("hex");
+    const [r] = await db<{ id: string }[]>`
+      insert into kd_guards (name, pin_hash, pin_salt) values (${name}, ${hash(g.pin, salt)}, ${salt}) returning id::text`;
+    return { id: r!.id };
+  }
+  if (g.pin) {
+    const salt = randomBytes(16).toString("hex");
+    await db`update kd_guards set pin_hash = ${hash(g.pin, salt)}, pin_salt = ${salt} where id = ${g.id}`;
+  }
+  await db`update kd_guards set name = ${name}, active = ${g.active ?? true} where id = ${g.id}`;
+  return { id: g.id };
+}
+
+// ── The gate list ────────────────────────────────────────────────────────────
+
+export interface GateDo {
+  plan_id: string;
+  do_ref: string;
+  no_do: string;
+  so_no: string | null;
+  customer: string | null;
+  address: string | null;
+  plan_date: string;
+  mode: PlanMode;
+  driver_name: string | null;
+  driver_phone: string | null;
+  vehicle_plate: string | null;
+  trip: number;
+  ekspedisi_name: string | null;
+  sheets: number;
+  items: string | null;
+  status: "planned" | "out";
+  out_at: Date | null;
+  out_by: string | null;
+  departure_id: string | null;
+  msg_status: string | null;
+}
+
+export interface Truck {
+  key: string;
+  mode: PlanMode;
+  driver: string | null;
+  driverPhone: string | null;
+  plate: string | null;
+  trip: number;
+  ekspedisi: string | null;
+  dos: GateDo[];
+}
+
+/** Today's plan at the gate: planned for today or earlier and not out, plus what went out today. */
+export async function gateList(db: AnySql, today: string): Promise<Truck[]> {
+  const rows = await db<GateDo[]>`
+    select p.id::text as plan_id, p.do_ref, p.no_do, p.so_no,
+           coalesce(m.customer, h.customer_name_text) as customer, coalesce(m.address, h.alamat_kirim) as address,
+           to_char(p.plan_date, 'YYYY-MM-DD') as plan_date, p.mode, p.driver_name, p.driver_phone, p.vehicle_plate, p.trip,
+           p.ekspedisi_name, coalesce(m.sheets, ln.sheets, 0)::float8 as sheets, coalesce(m.items, ln.items) as items,
+           p.status, p.out_at, p.out_by, p.departure_id::text, msg.status as msg_status
+      from kd_plan p
+      left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
+      left join lateral (
+        select customer_name_text, alamat_kirim from erp_so_header
+         where po_no = p.so_no order by erp_updated_at desc nulls last limit 1) h on p.source = 'selaras'
+      left join lateral (
+        select sum(l.qty_delivered) as sheets,
+               string_agg(nullif(trim(coalesce(l.item_details, '')), '') || ' × ' || trim(to_char(l.qty_delivered, 'FM999999990.##')), '; ' order by l.id) as items
+          from erp_do_line l where l.sj_id = p.do_ref and l.deleted_at is null) ln on p.source = 'selaras'
+      left join lateral (
+        select l.status from notify_departures x join notify_ledger l on l.event_id = x.event_id and l.recipient_role = 'customer'
+         where x.id = p.departure_id order by l.id desc limit 1) msg on true
+     where (p.status = 'planned' and p.plan_date <= ${today}::date)
+        or (p.status = 'out' and (p.out_at at time zone 'Asia/Jakarta')::date = ${today}::date)
+     order by p.mode, p.driver_name nulls last, p.vehicle_plate nulls last, p.trip, p.no_do`;
+  const trucks = new Map<string, Truck>();
+  for (const r of rows) {
+    const key =
+      r.mode === "diambil"
+        ? "diambil"
+        : r.mode === "ekspedisi"
+          ? `eks:${(r.ekspedisi_name ?? "").toLowerCase()}`
+          : `antar:${(r.driver_name ?? "").toLowerCase()}|${r.vehicle_plate ?? ""}|${r.trip}`;
+    let t = trucks.get(key);
+    if (!t) {
+      t = { key, mode: r.mode, driver: r.driver_name, driverPhone: r.driver_phone, plate: r.vehicle_plate, trip: r.trip, ekspedisi: r.ekspedisi_name, dos: [] };
+      trucks.set(key, t);
+    }
+    t.dos.push(r);
+  }
+  return [...trucks.values()];
+}
+
+// ── Keluar ───────────────────────────────────────────────────────────────────
+
+export interface ExitInput {
+  guard: Guard;
+  planIds: string[];
+  /** Corrections at the gate; applied to every DO let out with this press. */
+  plate?: string | null;
+  driver?: string | null;
+  now: Date;
+}
+
+export interface ExitResult {
+  planId: string;
+  noDo: string;
+  departureId: string;
+  /** True when the customer will hear "sedang dikirim". */
+  notify: boolean;
+}
+
+export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult[]> {
+  const ids = [...new Set(input.planIds)].filter((x) => /^\d+$/.test(x));
+  if (!ids.length) throw new DispatchError("Centang surat jalan yang ada di truk.");
+  if (ids.length > 60) throw new DispatchError("Paling banyak 60 surat jalan sekali keluar.");
+  let fixPlate: string | null = null;
+  if (input.plate != null && input.plate.trim()) {
+    fixPlate = normalizePlate(input.plate);
+    if (!fixPlate) throw new DispatchError(`No. polisi "${input.plate}" tidak dikenali. Contoh: B 9012 KCN.`);
+  }
+  const fixDriver = input.driver?.trim().replace(/\s+/g, " ").slice(0, 60) || null;
+  const today = wibDate(input.now);
+  const by = input.guard.name;
+
+  return db.begin(async (tx: AnySql) => {
+    const out: ExitResult[] = [];
+    for (const id of ids) {
+      const [p] = await tx<{
+        id: string; do_ref: string; source: string; no_do: string; so_no: string | null; plan_date: string | null; mode: PlanMode;
+        driver_name: string | null; vehicle_plate: string | null; ekspedisi_name: string | null; ekspedisi_contact: string | null; status: string;
+      }[]>`
+        select id::text, do_ref, source, no_do, so_no, to_char(plan_date, 'YYYY-MM-DD') as plan_date, mode,
+               driver_name, vehicle_plate, ekspedisi_name, ekspedisi_contact, status
+          from kd_plan where id = ${id} for update`;
+      if (!p) throw new DispatchError("Rencana tidak ditemukan.", 404);
+      if (p.status === "out") throw new DispatchError(`${p.no_do} sudah keluar.`, 409);
+      if (p.status !== "planned" || !p.plan_date) throw new DispatchError(`${p.no_do} tidak ada di rencana kirim.`, 409);
+      // "Not before": only what is planned for today or earlier can leave.
+      if (p.plan_date > today) throw new DispatchError(`${p.no_do} direncanakan ${p.plan_date}, belum hari ini.`, 409);
+      if (p.source === "selaras") {
+        const [d] = await tx<{ live: boolean }[]>`
+          select (deleted_at is null and lower(coalesce(cancel_order, '')) <> 'yes') as live from erp_do_header where id = ${p.do_ref}`;
+        if (!d?.live) throw new DispatchError(`${p.no_do} sudah dibatalkan di Selaras. Jangan dimuat.`, 409);
+      }
+      const [already] = await tx`select id from notify_departures where do_id = ${p.do_ref} and undone_at is null`;
+      if (already) throw new DispatchError(`${p.no_do} sudah tercatat keluar.`, 409);
+
+      // Corrections at the gate are plan changes, logged like any other.
+      const plate = p.mode === "diambil" ? (fixPlate ?? null) : (fixPlate ?? p.vehicle_plate);
+      let driver = p.mode === "antar" ? (fixDriver ?? p.driver_name) : null;
+      if (p.mode === "antar" && !plate) throw new DispatchError(`${p.no_do}: no. polisi truk wajib diisi.`);
+      if (p.mode === "antar" && fixDriver && fixDriver !== p.driver_name) {
+        const d = await ensureDriver(tx, fixDriver, null);
+        driver = d.name;
+        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
+                 values (${p.id}, ${p.do_ref}, 'driver', ${p.driver_name}, ${d.name}, ${`${by} (gerbang)`})`;
+        await tx`update kd_plan set driver_id = ${d.id}, driver_name = ${d.name}, driver_phone = ${d.phone} where id = ${p.id}`;
+      }
+      if (p.mode !== "diambil" && plate && plate !== p.vehicle_plate) {
+        await ensureVehicle(tx, plate);
+        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
+                 values (${p.id}, ${p.do_ref}, 'plat', ${p.vehicle_plate}, ${plate}, ${`${by} (gerbang)`})`;
+        await tx`update kd_plan set vehicle_plate = ${plate} where id = ${p.id}`;
+      }
+
+      const [dep] = await tx<{ id: string }[]>`
+        insert into notify_departures (do_id, so_no, no_sj, plate, driver, by_name, departed_at, guard_id, plan_id, mode)
+        values (${p.do_ref}, ${p.so_no}, ${p.no_do}, ${plate}, ${driver}, ${by}, ${input.now}, ${input.guard.id}, ${p.id}, ${p.mode})
+        returning id::text`;
+      await tx`update kd_plan set status = 'out', out_at = ${input.now}, out_by = ${by}, departure_id = ${dep!.id},
+                      updated_by = ${by}, updated_at = now() where id = ${p.id}`;
+      await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
+               values (${p.id}, ${p.do_ref}, 'status', 'planned', 'out', ${by})`;
+      await tx`
+        insert into kd_spb (do_ref, plan_id, no_do, so_no, expected_since) values (${p.do_ref}, ${p.id}, ${p.no_do}, ${p.so_no}, ${input.now})
+        on conflict (do_ref) do update set plan_id = excluded.plan_id, expected_since = excluded.expected_since, received_at = null, received_by = null`;
+
+      let eventId: string | null = null;
+      if (p.source === "selaras") {
+        await tx`
+          insert into notify_dispatch (do_id, so_no, departed_on, departed_at, departed_plate, departed_driver, departed_by, tbd)
+          values (${p.do_ref}, ${p.so_no}, ${today}, ${input.now}, ${plate}, ${driver}, ${by}, false)
+          on conflict (do_id) do update set departed_on = excluded.departed_on, departed_at = excluded.departed_at,
+                 departed_plate = excluded.departed_plate, departed_driver = excluded.departed_driver,
+                 departed_by = excluded.departed_by, tbd = false, updated_by = excluded.departed_by, updated_at = now()`;
+        // A pickup tells the customer nothing (they are the one moving the goods).
+        if (p.so_no && p.mode !== "diambil") {
+          const [ev] = await insertEvents(
+            tx,
+            [
+              {
+                event_key: `do.departed:${p.do_ref}:g${dep!.id}`,
+                event_type: "do.departed",
+                so_no: p.so_no,
+                subject_ref: p.no_do,
+                occurred_at: new Date(input.now.getTime() + 7 * 3_600_000),
+                payload: {
+                  do_id: p.do_ref,
+                  no_sj: p.no_do,
+                  departure_id: dep!.id,
+                  plan_id: p.id,
+                  mode: p.mode,
+                  no_kendaraan: plate,
+                  driver,
+                  ekspedisi_name: p.ekspedisi_name,
+                  ekspedisi_contact: p.ekspedisi_contact,
+                  source: "gate",
+                  marked_on: today,
+                  by,
+                },
+              },
+            ],
+            "manual",
+          );
+          eventId = ev?.id ?? null;
+        }
+      }
+      await tx`update notify_departures set event_id = ${eventId} where id = ${dep!.id}`;
+      out.push({ planId: p.id, noDo: p.no_do, departureId: dep!.id, notify: Boolean(eventId) });
+    }
+    return out;
+  });
+}
+
+/** Undo a gate exit while its "sedang dikirim" has not started going out (the 2-minute hold). */
+export async function gateUndo(db: AnySql, departureId: string, by: string): Promise<void> {
+  await db.begin(async (tx: AnySql) => {
+    const [dep] = await tx<{ id: string; do_id: string; event_id: string | null; plan_id: string | null; undone: boolean }[]>`
+      select id::text, do_id, event_id::text, plan_id::text, undone_at is not null as undone
+        from notify_departures where id = ${departureId} for update`;
+    if (!dep || dep.undone) throw new DispatchError("Tanda keluar ini sudah dibatalkan.", 409);
+    if (dep.event_id) {
+      const rows = await tx<{ status: string }[]>`
+        select status from notify_ledger where event_id = ${dep.event_id} and recipient_role = 'customer'`;
+      if (rows.some((r: { status: string }) => SENT.includes(r.status) || r.status === "sending")) {
+        throw new DispatchError("Pesan \"sedang dikirim\" sudah terkirim ke pelanggan; tidak bisa dibatalkan.", 409);
+      }
+      await tx`update notify_ledger set status = 'cancelled', cancel_reason = 'undone', leased_until = null
+                where event_id = ${dep.event_id} and status in ('pending', 'held')`;
+    }
+    const [spb] = await tx<{ received: boolean }[]>`select received_at is not null as received from kd_spb where do_ref = ${dep.do_id}`;
+    if (spb?.received) throw new DispatchError("SPB-nya sudah diterima Finance; tidak bisa dibatalkan.", 409);
+    await tx`update notify_departures set undone_at = now(), undone_by = ${by} where id = ${dep.id}`;
+    await tx`delete from kd_spb where do_ref = ${dep.do_id}`;
+    if (dep.plan_id) {
+      await tx`update kd_plan set status = 'planned', out_at = null, out_by = null, departure_id = null,
+                      updated_by = ${by}, updated_at = now() where id = ${dep.plan_id}`;
+      await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
+               values (${dep.plan_id}, ${dep.do_id}, 'status', 'out', 'planned (batal keluar)', ${by})`;
+    }
+    if (!isManualRef(dep.do_id)) {
+      await tx`update notify_dispatch set departed_on = null, departed_at = null, departed_plate = null, departed_driver = null,
+                      departed_by = null, updated_by = ${by}, updated_at = now() where do_id = ${dep.do_id}`;
+    }
+  });
+}
+
+// ── SPB ──────────────────────────────────────────────────────────────────────
+
+export interface SpbRow {
+  do_ref: string;
+  no_do: string;
+  so_no: string | null;
+  customer: string | null;
+  expected_since: Date;
+  received_at: Date | null;
+  received_by: string | null;
+  driver_name: string | null;
+  mode: string | null;
+  days_out: number;
+}
+
+export async function spbList(db: AnySql, today: string): Promise<{ outstanding: SpbRow[]; receivedToday: SpbRow[]; counts: { out: number; received: number; receivedToday: number } }> {
+  const rows = await db<SpbRow[]>`
+    select s.do_ref, s.no_do, s.so_no, coalesce(m.customer, h.customer_name_text) as customer,
+           s.expected_since, s.received_at, s.received_by, p.driver_name, p.mode,
+           (${today}::date - (s.expected_since at time zone 'Asia/Jakarta')::date) as days_out
+      from kd_spb s
+      left join kd_plan p on p.id = s.plan_id
+      left join kd_manual_do m on s.do_ref like 'm:%' and m.id::text = substr(s.do_ref, 3)
+      left join lateral (
+        select customer_name_text from erp_so_header where po_no = s.so_no order by erp_updated_at desc nulls last limit 1) h on true
+     where s.received_at is null or (s.received_at at time zone 'Asia/Jakarta')::date = ${today}::date
+     order by s.received_at nulls first, s.expected_since`;
+  const [c] = await db<{ out: number; received: number }[]>`
+    select count(*)::int as out, count(received_at)::int as received from kd_spb`;
+  const outstanding = rows.filter((r: SpbRow) => !r.received_at);
+  const receivedToday = rows.filter((r: SpbRow) => r.received_at);
+  return { outstanding, receivedToday, counts: { out: c?.out ?? 0, received: c?.received ?? 0, receivedToday: receivedToday.length } };
+}
+
+export async function spbReceive(db: AnySql, doRef: string, received: boolean, by: string): Promise<void> {
+  const r = await db`
+    update kd_spb set received_at = case when ${received} then now() end, received_by = ${received ? by : null}
+     where do_ref = ${doRef} returning id`;
+  if (!r.length) throw new DispatchError("SPB tidak ditemukan.", 404);
+}

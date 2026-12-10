@@ -62,7 +62,7 @@ export interface OrderContext {
  * Recorded on every ledger row (PRD §8). Bump when wording changes, so a
  * complaint about a message can be traced to the exact template that sent it.
  */
-export const TEMPLATE_VERSION = "2026-11-23.1";
+export const TEMPLATE_VERSION = "2026-12-10.1";
 
 export const FOOTER = "_Balas STOP untuk berhenti menerima notifikasi pesanan._";
 export const SIGNATURE = "— PT Kencana Panelindo";
@@ -140,6 +140,36 @@ export interface RenderOptions {
   change?: { from: string | null; to: string | null; told: boolean };
   /** delivery_departed: the truck the factory confirmed on /kirim (PRD §22); plate always, driver if given. */
   departure?: { vehicle: string | null; driver: string | null };
+  /**
+   * §23: the delivery as planned in Kontrol DO (delivery_scheduled from
+   * do.planned) or as it left the gate (delivery_departed). Absent = the
+   * pre-§23 wording.
+   */
+  plan?: PlanFacts;
+}
+
+/** How the goods leave the factory (§23.6.3). */
+export interface PlanFacts {
+  mode: "antar" | "diambil" | "ekspedisi";
+  ekspedisiName: string | null;
+  ekspedisiContact: string | null;
+}
+
+// §23.6.2: the transit line only when the address clearly names a place outside
+// Jabodetabek and nothing in it names a Jabodetabek one (a "Jl. Bandung" in Jakarta).
+const JABODETABEK = /\b(jakarta|dki|jkt|bogor|depok|tangerang|tangsel|bekasi|cibinong|cikarang|cileungsi|serpong|bsd|bintaro|cileduk|ciledug|cibubur|cimanggis|karawaci|cinere|pamulang|ciputat|gunung\s*sindur|parung|sentul|tambun)\b/i;
+const OUTSIDE = /\b(bandung|cimahi|garut|tasikmalaya|sukabumi|cianjur|cirebon|indramayu|kuningan|majalengka|sumedang|purwakarta|subang|karawang|serang|cilegon|pandeglang|lebak|rangkasbitung|semarang|solo|surakarta|yogyakarta|jogja|jogjakarta|sleman|bantul|magelang|purwokerto|banyumas|tegal|brebes|pekalongan|kudus|jepara|pati|salatiga|klaten|surabaya|sidoarjo|gresik|malang|batu|kediri|madiun|jember|banyuwangi|probolinggo|pasuruan|mojokerto|jombang|lamongan|tuban|bojonegoro|madura|lampung|palembang|jambi|bengkulu|padang|pekanbaru|riau|batam|bangka|belitung|medan|aceh|sumatera|sumatra|kalimantan|pontianak|banjarmasin|balikpapan|samarinda|palangka\s*raya|sulawesi|makassar|manado|kendari|palu|gorontalo|bali|denpasar|lombok|mataram|kupang|ntt|ntb|maluku|ambon|papua|jayapura|sorong|jawa\s+tengah|jawa\s+timur|jateng|jatim|diy)\b/i;
+
+export function outsideJabodetabek(address: string | null | undefined): boolean {
+  if (!address) return false;
+  return OUTSIDE.test(address) && !JABODETABEK.test(address);
+}
+
+const TRANSIT_LINE = "Karena lokasi Anda di luar Jabodetabek, perjalanan ke lokasi Anda memerlukan waktu tambahan.";
+
+function ekspedisiLabel(p: PlanFacts): string {
+  const name = p.ekspedisiName?.replace(/^ekspedisi\s+/i, "").trim() || "rekanan kami";
+  return `*${name}*${p.ekspedisiContact ? ` (${p.ekspedisiContact})` : ""}`;
 }
 
 /** "2026-11-11" + n days, as YYYY-MM-DD. */
@@ -210,6 +240,15 @@ export function renderCustomerMessage(m: Milestone, ctx: OrderContext, opts: Ren
     const lines = [`No. surat jalan: ${d.sjNo}`];
     if (d.address) lines.push(`Alamat kirim: ${d.address}`);
     parts.push(lines.join("\n"));
+  } else if (m === "delivery_departed" && opts.plan?.mode === "ekspedisi") {
+    // §23.6.3 MV5, ekspedisi: handed over; the arrival date is the ekspedisi's to give.
+    const d = ctx.delivery;
+    if (!d) throw new Error("delivery_departed needs ctx.delivery");
+    parts.push(`Pesanan *${ctx.soNo}* telah kami serahkan ke ekspedisi ${ekspedisiLabel(opts.plan)}.`);
+    parts.push(`No. surat jalan: ${d.sjNo}`);
+    parts.push(`Barang:\n${formatItems(ctx.items)}`);
+    if (d.partial) parts.push("Ini pengiriman sebagian; sisa pesanan menyusul.");
+    parts.push("Untuk jadwal tiba di lokasi Anda, silakan hubungi pihak ekspedisi.");
   } else if (m === "delivery_departed") {
     const d = ctx.delivery;
     if (!d) throw new Error("delivery_departed needs ctx.delivery");
@@ -225,6 +264,27 @@ export function renderCustomerMessage(m: Milestone, ctx: OrderContext, opts: Ren
     parts.push(`Barang:\n${formatItems(ctx.items)}`);
     if (d.partial) parts.push("Ini pengiriman sebagian; sisa pesanan menyusul.");
     parts.push("Mohon periksa kondisi dan jumlah barang saat diterima.");
+  } else if (opts.plan && opts.plan.mode !== "diambil") {
+    // §23.6.2: the commitment is the factory gate, not the arrival.
+    const d = ctx.delivery;
+    if (!d) throw new Error("delivery_scheduled needs ctx.delivery");
+    const lead = `Pesanan *${ctx.soNo}*`;
+    if (opts.plan.mode === "ekspedisi") {
+      parts.push(`${lead} dijadwalkan keluar dari pabrik kami pada ${formatDateId(d.sjDate)} dan akan diserahkan ke ekspedisi ${ekspedisiLabel(opts.plan)}.`);
+      parts.push(`No. surat jalan: ${d.sjNo}`);
+      parts.push(`Barang:\n${formatItems(ctx.items)}`);
+      if (d.partial) parts.push("Ini pengiriman sebagian; sisa pesanan menyusul.");
+      parts.push("Untuk jadwal tiba di lokasi Anda, silakan hubungi pihak ekspedisi.");
+    } else {
+      parts.push(`${lead} dijadwalkan keluar dari pabrik kami pada ${formatDateId(d.sjDate)}.`);
+      const lines = [`No. surat jalan: ${d.sjNo}`];
+      if (d.address) lines.push(`Alamat kirim: ${d.address}`);
+      parts.push(lines.join("\n"));
+      parts.push(`Barang:\n${formatItems(ctx.items)}`);
+      if (d.partial) parts.push("Ini pengiriman sebagian; sisa pesanan menyusul.");
+      if (outsideJabodetabek(d.address)) parts.push(TRANSIT_LINE);
+      parts.push("Mohon periksa kondisi dan jumlah barang saat diterima.");
+    }
   } else {
     const d = ctx.delivery;
     if (!d) throw new Error("delivery_scheduled needs ctx.delivery");
@@ -391,15 +451,25 @@ export function renderDispatchReminder(
   dateIso: string,
   rows: { sjNo: string; soNo: string; customer: string }[],
   shadow: boolean,
+  /** §23.6.6: the Kontrol DO plan is the schedule; the gate presses Keluar. */
+  plan = false,
 ): string {
   const max = 25;
   const lines = rows.slice(0, max).map((r) => `• ${r.sjNo} — ${r.soNo} — ${r.customer}`);
   if (rows.length > max) lines.push(`• dan ${rows.length - max} lainnya`);
+  if (plan) {
+    return [
+      `${shadow ? "[SHADOW] " : ""}⏰ *Kontrol DO* — Belum keluar gerbang (${formatDateId(dateIso)})`,
+      `${rows.length} DO direncanakan keluar hari ini, tetapi belum ditekan "Keluar" oleh satpam:`,
+      lines.join("\n"),
+      "Bila truk sudah keluar, satpam menekan \"Keluar\" di LeadScout › Kontrol DO › Gerbang. Bila jadwalnya bergeser, tekan Tunda di Kontrol DO › Dashboard; pelanggan yang sudah dikabari akan menerima jadwal barunya.",
+    ].join("\n\n");
+  }
   return [
     `${shadow ? "[SHADOW] " : ""}⏰ *Kabar Pesanan* — Pengiriman belum tercatat berangkat`,
-    `Surat jalan berikut dijadwalkan dikirim hari ini (${formatDateId(dateIso)}), tetapi belum ditandai "Sudah dikirim" oleh gudang:`,
+    `Surat jalan berikut dijadwalkan dikirim hari ini (${formatDateId(dateIso)}), tetapi belum ditekan "Keluar" di gerbang:`,
     lines.join("\n"),
-    "Pelanggan belum menerima kabar \"sedang dikirim\". Bila truk sudah keluar, mohon tekan \"Sudah dikirim\" di halaman LeadScout /kirim dan isi no. polisi truk. Bila jadwalnya bergeser, ubah tanggal DO di XTable atau tandai Tunda di LeadScout › Kabar Pesanan › Pengiriman.",
+    "Pelanggan belum menerima kabar \"sedang dikirim\". Bila truk sudah keluar, satpam menekan \"Keluar\" di LeadScout › Kontrol DO › Gerbang (rencanakan dulu di Rencana Kirim bila belum). Bila jadwalnya bergeser, ubah tanggal DO di XTable atau tandai Tunda di LeadScout › Kabar Pesanan › Pengiriman.",
   ].join("\n\n");
 }
 

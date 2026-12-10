@@ -37,6 +37,7 @@ import {
   isMilestone,
   MILESTONES,
   renderCustomerMessage,
+  type PlanFacts,
   renderDispatchReminder,
   renderHoldReminder,
   renderDoCancelledNotice,
@@ -171,6 +172,9 @@ export async function planEvents(deps: DispatchDeps, limit = 500): Promise<numbe
   const [sw] = await db<{ milestones_enabled: Record<string, boolean> }[]>`
     select milestones_enabled from notify_settings where id = 1`;
   const enabled = (m: string) => sw?.milestones_enabled?.[m] !== false;
+  // §23 D12: with the plan as the schedule, "dijadwalkan" comes from do.planned, not do.created.
+  const [src] = await db<{ v: string | null }[]>`select to_jsonb(s) ->> 'schedule_source' as v from notify_settings s where id = 1`;
+  const planMode = src?.v === "plan";
   const events = await db<EventRow[]>`
     select id::text, event_type, so_no, subject_ref, occurred_at, payload
       from order_events where id > ${after} order by id limit ${limit}
@@ -193,23 +197,29 @@ export async function planEvents(deps: DispatchDeps, limit = 500): Promise<numbe
     const markId = e.payload["mark_id"] != null ? String(e.payload["mark_id"]) : null;
     // A factory departure is one message per press (an undone press, re-pressed, is a new one).
     const departureId = e.payload["departure_id"] != null ? String(e.payload["departure_id"]) : null;
-    const subject = doId ? (markId ? `${doId}:m${markId}` : departureId ? `${doId}:d${departureId}` : doId) : e.so_no;
+    // A plan is one message per DO (do.created's row, if any, holds the bare DO id).
+    const planDate = e.event_type === "do.planned" ? String(e.payload["plan_date"] ?? "") : null;
+    const subject = doId
+      ? markId ? `${doId}:m${markId}` : departureId ? `${doId}:d${departureId}` : planDate ? `${doId}:p${planDate}` : doId
+      : e.so_no;
     if (!subject) continue;
 
     const age = erpAgeHours(e.occurred_at, now);
     // A step switched off on /notify is recorded as skipped (audit), never sent.
     const off = !enabled(milestone);
-    // "Sedang dikirim" comes only from the factory's /kirim button (PRD §22);
-    // departure events of any other source (XTable, §21.3, retired) are recorded, not sent.
-    const retired = milestone === "delivery_departed" && e.payload["source"] !== "factory";
-    const stale = off || retired || (age !== null && age > deps.maxEventAgeHours);
+    // "Sedang dikirim" comes only from a person at the gate: the guard's Keluar
+    // (§23 D13) or, before it, the factory's /kirim button (§22). Departure
+    // events of any other source (XTable, §21.3, retired) are recorded, not sent.
+    const retired = milestone === "delivery_departed" && !["gate", "factory"].includes(String(e.payload["source"] ?? ""));
+    const awaitingPlan = planMode && e.event_type === "do.created";
+    const stale = off || retired || awaitingPlan || (age !== null && age > deps.maxEventAgeHours);
     const due = new Date(now.getTime() + holdFor(milestone, deps.holds) * 60_000);
     const base = { milestone, so_no: e.so_no, event_id: eid, subject_ref: doId, meta: doId ? e.payload : {} };
     rows.push({
       ...base,
       recipient_role: "customer",
       status: stale ? "skipped" : "pending",
-      cancel_reason: off ? "milestone_off" : retired ? "source_retired" : stale ? "stale_event" : null,
+      cancel_reason: off ? "milestone_off" : retired ? "source_retired" : awaitingPlan ? "awaiting_plan" : stale ? "stale_event" : null,
       idempotency_key: outboxKey(mode, milestone, subject, "customer"),
       due_at: due,
     });
@@ -432,13 +442,36 @@ async function processCustomer(deps: DispatchDeps, row: LedgerRow): Promise<void
   // carries the up-to-date schedule).
   const lmode = ledgerMode(mode);
   let change: { from: string | null; to: string | null; told: boolean } | undefined;
+  const fromPlan = m === "delivery_scheduled" && row.meta["source"] === "plan";
+  // §23.6.3: how the goods leave (antar / diambil / ekspedisi), from the plan or the gate.
+  let plan: PlanFacts | undefined =
+    m === "delivery_departed" && row.meta["source"] === "gate" && typeof row.meta["mode"] === "string"
+      ? {
+          mode: row.meta["mode"] as PlanFacts["mode"],
+          ekspedisiName: (row.meta["ekspedisi_name"] as string | null) ?? null,
+          ekspedisiContact: (row.meta["ekspedisi_contact"] as string | null) ?? null,
+        }
+      : undefined;
   if (isDelivery && row.subject_ref) {
     const [ds] = await db<{ last_mark_id: string | null }[]>`
       select last_mark_id::text from notify_dispatch where do_id = ${row.subject_ref}`;
     const markId = row.meta["mark_id"] != null ? String(row.meta["mark_id"]) : null;
-    const factory = row.meta["source"] === "factory";
+    const factory = row.meta["source"] === "factory" || row.meta["source"] === "gate";
     if (m === "delivery_scheduled") {
-      if (ds?.last_mark_id) return finish(deps, row, { status: "cancelled", cancel_reason: "superseded" });
+      // §23: a plan-sourced schedule gives way only to a mark made after the plan was announced.
+      const baseMark = fromPlan && row.meta["after_mark"] != null ? String(row.meta["after_mark"]) : null;
+      if (ds?.last_mark_id && ds.last_mark_id !== baseMark) return finish(deps, row, { status: "cancelled", cancel_reason: "superseded" });
+      if (fromPlan) {
+        const [p] = await db<{ status: string; plan_date: string | null; mode: PlanFacts["mode"]; ekspedisi_name: string | null; ekspedisi_contact: string | null }[]>`
+          select status, to_char(plan_date, 'YYYY-MM-DD') as plan_date, mode, ekspedisi_name, ekspedisi_contact
+            from kd_plan where do_ref = ${row.subject_ref}`;
+        // Tunda'd or cancelled before the message went out: nothing to say (a later plan says it).
+        if (!p || !p.plan_date || p.status === "delayed" || p.status === "cancelled") {
+          return finish(deps, row, { status: "cancelled", cancel_reason: "plan_changed" });
+        }
+        plan = { mode: p.mode, ekspedisiName: p.ekspedisi_name, ekspedisiContact: p.ekspedisi_contact };
+        if (ctx.delivery) ctx.delivery = { ...ctx.delivery, sjDate: p.plan_date, pickup: p.mode === "diambil" };
+      }
       // PRD §21.5: the customer asked to move this delivery; the schedule waits for the answer.
       const [hold] = await db<{ id: string }[]>`
         select id::text from notify_do_holds where do_id = ${row.subject_ref} and resolved_at is null limit 1`;
@@ -556,7 +589,7 @@ async function processCustomer(deps: DispatchDeps, row: LedgerRow): Promise<void
     m === "delivery_departed"
       ? { vehicle: (row.meta["no_kendaraan"] as string | null) ?? null, driver: (row.meta["driver"] as string | null) ?? null }
       : undefined;
-  const text = renderCustomerMessage(m, ctx, { change, departure, introduce: Boolean(phone) && !contact?.first_contacted_at });
+  const text = renderCustomerMessage(m, ctx, { change, departure, plan, introduce: Boolean(phone) && !contact?.first_contacted_at });
   const meta = { recipientSource: recipient.source, verdict: verdict.reason ?? "ok" };
 
   // 5. Sending window (also protects reps' evenings in shadow mode).
@@ -777,6 +810,18 @@ async function processHoldReminder(deps: DispatchDeps, row: LedgerRow): Promise<
  * logistics numbers set in Konfigurasi. The customer is never messaged on the
  * strength of a missing mark.
  */
+/** §23.6.6: DOs planned for today that have not left the gate (manual DOs included). */
+async function plannedNotOut(db: AnySql, today: string): Promise<UnmarkedRow[]> {
+  return db<UnmarkedRow[]>`
+    select p.do_ref as do_id, coalesce(p.no_do, p.do_ref) as no_sj, coalesce(p.so_no, '-') as so_no,
+           coalesce(h.customer_name_text, m.customer) as customer, h.sales_name_id, h.sales_name_text
+      from kd_plan p
+      left join erp_so_header h on h.po_no = p.so_no
+      left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
+     where p.plan_date = ${today}::date and p.status = 'planned'
+     order by p.no_do`;
+}
+
 export async function planReminders(deps: DispatchDeps): Promise<number> {
   const { db, mode } = deps;
   if (mode === "off" || !deps.reminders) return 0;
@@ -794,7 +839,12 @@ export async function planReminders(deps: DispatchDeps): Promise<number> {
   `;
   if (!claimed.length) return 0; // already done today (or by another replica)
 
-  const rows = await unmarkedToday(db, today);
+  // §23.6.6: with the plan as the schedule, the list is today's plans not yet
+  // out of the gate, to the one coordination group (the numbers if none is set).
+  const [g] = await db<{ src: string | null; jid: string | null }[]>`
+    select to_jsonb(s) ->> 'schedule_source' as src, to_jsonb(s) ->> 'coord_group_jid' as jid from notify_settings s where id = 1`;
+  const planMode = g?.src === "plan";
+  const rows: UnmarkedRow[] = planMode ? await plannedNotOut(db, today) : await unmarkedToday(db, today);
   if (!rows.length) return 0;
   const byPhone = new Map<string, UnmarkedRow[]>();
   const add = (phone: string, list: UnmarkedRow[]) => {
@@ -802,8 +852,9 @@ export async function planReminders(deps: DispatchDeps): Promise<number> {
     for (const r of list) if (!cur.includes(r)) cur.push(r);
     byPhone.set(phone, cur);
   };
+  if (planMode && g?.jid) add(g.jid, rows);
   // PRD §21.3: Sales Admin and the warehouse contact, plus any extra numbers.
-  for (const n of [s.admin, s.warehouse, ...(s.numbers ?? [])]) if (n) add(n, rows);
+  else for (const n of [s.admin, s.warehouse, ...(s.numbers ?? [])]) if (n) add(n, rows);
   if (!byPhone.size) return 0;
   const lmode = ledgerMode(mode);
   const planned = [...byPhone.entries()].map(([phone, list]) => ({
@@ -816,6 +867,7 @@ export async function planReminders(deps: DispatchDeps): Promise<number> {
       today,
       list.map((r) => ({ sjNo: r.no_sj ?? r.do_id, soNo: r.so_no, customer: r.customer ?? "-" })),
       mode === "shadow",
+      planMode,
     ),
     status: "pending",
     idempotency_key: outboxKey(mode, DISPATCH_REMINDER, `${today}:${phone}`, "sales_cc"),

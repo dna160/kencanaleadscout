@@ -78,6 +78,9 @@ func (f *fakeWA) Check(_ context.Context, pns []string) ([]CheckResult, error) {
 	}
 	return out, nil
 }
+func (f *fakeWA) Groups(context.Context) ([]GroupInfo, error) {
+	return []GroupInfo{{JID: "120363012345678901@g.us", Name: "Koordinasi Kirim", Participants: 6}}, nil
+}
 func (f *fakeWA) Pair(context.Context) PairState                    { return PairState{QR: "2@abc", ExpiresIn: 20} }
 func (f *fakeWA) PairPhone(context.Context, string) (string, error) { return "ABCD-EFGH", nil }
 
@@ -161,6 +164,54 @@ func TestSendValidates(t *testing.T) {
 		if code, _ := post(t, srv, "/send", body, true); code != http.StatusBadRequest {
 			t.Fatalf("%v: want 400, got %d", body, code)
 		}
+	}
+}
+
+// PRD §23.6.6: internal messages may go to a group; anything else stays E.164.
+func TestSendToGroupJID(t *testing.T) {
+	st := NewMemStore()
+	srv := newAPI(&fakeWA{}, st)
+	defer srv.Close()
+	ok := map[string]string{"to_pn": "120363012345678901@g.us", "text": "Pengingat 13:00", "idempotency_key": "g1"}
+	if code, a := post(t, srv, "/send", ok, true); code != 200 || a["queued"] != true {
+		t.Fatalf("group send: %d %v", code, a)
+	}
+	for _, bad := range []string{"120363012345678901@s.whatsapp.net", "abc@g.us", "1@g.us", "+62@g.us"} {
+		body := map[string]string{"to_pn": bad, "text": "x", "idempotency_key": "g-" + bad}
+		if code, _ := post(t, srv, "/send", body, true); code != http.StatusBadRequest {
+			t.Fatalf("%s: want 400, got %d", bad, code)
+		}
+	}
+	jid, err := pnJID("120363012345678901@g.us")
+	if err != nil || jid.String() != "120363012345678901@g.us" {
+		t.Fatalf("group jid: %v %v", jid, err)
+	}
+}
+
+func TestGroupsNeedsPairing(t *testing.T) {
+	srv := newAPI(&fakeWA{}, NewMemStore())
+	defer srv.Close()
+	get := func() (int, []GroupInfo) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/groups", nil)
+		req.Header.Set("x-gateway-secret", secret)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out []GroupInfo
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out
+	}
+	if code, _ := get(); code != http.StatusServiceUnavailable {
+		t.Fatalf("unpaired: want 503, got %d", code)
+	}
+	srv2 := newAPI(&fakeWA{connected: true, loggedIn: true}, NewMemStore())
+	defer srv2.Close()
+	srv = srv2
+	code, gs := get()
+	if code != 200 || len(gs) != 1 || gs[0].Name != "Koordinasi Kirim" {
+		t.Fatalf("groups: %d %v", code, gs)
 	}
 }
 

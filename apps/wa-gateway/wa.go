@@ -53,12 +53,40 @@ type WA interface {
 	// SendContact sends a vCard as a contact card (PRD §21.4).
 	SendContact(ctx context.Context, toPN, displayName, vcard, messageID string) error
 	Check(ctx context.Context, pns []string) ([]CheckResult, error)
+	// Groups lists the groups this number is in (PRD §23.6.6: the admin picks
+	// the coordination group for the 13:00 reminder).
+	Groups(ctx context.Context) ([]GroupInfo, error)
 	Pair(ctx context.Context) PairState
 	PairPhone(ctx context.Context, phone string) (string, error)
 }
 
-// pnJID turns "+6281234567890" into 6281234567890@s.whatsapp.net.
+// GroupInfo is one group the number belongs to.
+type GroupInfo struct {
+	JID          string `json:"jid"`
+	Name         string `json:"name"`
+	Participants int    `json:"participants"`
+}
+
+// isGroupJID: "120363012345678901@g.us" (or the older "6281…-1612345678@g.us").
+func isGroupJID(s string) bool {
+	user, ok := strings.CutSuffix(s, "@"+types.GroupServer)
+	if !ok || len(user) < 8 || len(user) > 64 {
+		return false
+	}
+	for _, r := range user {
+		if (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// pnJID turns "+6281234567890" into 6281234567890@s.whatsapp.net; a group JID
+// (internal messages only, never a customer) passes through as a group.
 func pnJID(pn string) (types.JID, error) {
+	if isGroupJID(pn) {
+		return types.NewJID(strings.TrimSuffix(pn, "@"+types.GroupServer), types.GroupServer), nil
+	}
 	digits := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
 			return r
@@ -215,7 +243,7 @@ func (w *MeowWA) Send(ctx context.Context, toPN, text, messageID string) error {
 	msg := &waE2E.Message{Conversation: proto.String(text)}
 	extra := whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)}
 	_, err = w.cl().SendMessage(ctx, jid, msg, extra)
-	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
+	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) && jid.Server != types.GroupServer {
 		res, cerr := w.cl().IsOnWhatsApp(ctx, []string{"+" + jid.User})
 		if cerr != nil {
 			return fmt.Errorf("check before resend: %w", cerr)
@@ -276,6 +304,18 @@ func (w *MeowWA) SendContact(ctx context.Context, toPN, displayName, vcard, mess
 // DownloadImage fetches and decrypts an inbound image.
 func (w *MeowWA) DownloadImage(ctx context.Context, img *waE2E.ImageMessage) ([]byte, error) {
 	return w.cl().Download(ctx, img)
+}
+
+func (w *MeowWA) Groups(ctx context.Context) ([]GroupInfo, error) {
+	gs, err := w.cl().GetJoinedGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]GroupInfo, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, GroupInfo{JID: g.JID.String(), Name: g.Name, Participants: len(g.Participants)})
+	}
+	return out, nil
 }
 
 func (w *MeowWA) Check(ctx context.Context, pns []string) ([]CheckResult, error) {

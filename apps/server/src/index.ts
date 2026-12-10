@@ -51,6 +51,7 @@ import { estimatorRoutes } from "./routes/estimator.js";
 import { runStockMigrations } from "./db/migrateStock.js";
 import { runErpStockMigrations } from "./db/migrateErpStock.js";
 import { runNotifyMigrations } from "./db/migrateNotify.js";
+import { runKontrolMigrations } from "./db/migrateKontrol.js";
 import { runOrderMigrations } from "./db/migrateOrders.js";
 import { runEventMigrations } from "./db/migrateEvents.js";
 import { startEventDeriver, stopEventDeriver } from "./events/runner.js";
@@ -61,7 +62,7 @@ import { waEventRoutes } from "./routes/wa-events.js";
 import { notifyAdminRoutes } from "./routes/notify-admin.js";
 import { notifyChatRoutes } from "./routes/notify-chat.js";
 import { notifyDispatchRoutes } from "./routes/notify-dispatch.js";
-import { kirimRoutes } from "./routes/kirim.js";
+import { kontrolRoutes } from "./routes/kontrol.js";
 import { startOrderSync, stopOrderSync } from "./erp/orderSync.js";
 import { erpWebhookRoutes } from "./routes/erp-webhook.js";
 import { notifyRoutes } from "./routes/notify.js";
@@ -83,6 +84,7 @@ async function bootDatabase(app: ReturnType<typeof Fastify>): Promise<void> {
     await runOrderMigrations(db);
     await runEventMigrations(db);
     await runNotifyMigrations(db);
+    await runKontrolMigrations(db);
     const n = await seedLeads(db);
     app.log.info({ seeded: n }, "database ready (migrated + seeded)");
   } catch (err) {
@@ -147,7 +149,9 @@ async function main(): Promise<void> {
   app.get("/stock",      (_req, reply) => reply.header("Cache-Control", NC).sendFile("stock.html"));
   app.get("/stock-ppic", (_req, reply) => reply.header("Cache-Control", NC).sendFile("stock-ppic.html"));
   app.get("/notify",     (_req, reply) => reply.header("Cache-Control", NC).sendFile("notify.html"));
-  app.get("/kirim",      (_req, reply) => reply.header("Cache-Control", NC).sendFile("kirim.html"));
+  app.get("/kontrol-do", (_req, reply) => reply.header("Cache-Control", NC).sendFile("kontrol-do.html"));
+  // §23: the factory page became the gate view of Kontrol DO.
+  app.get("/kirim",      (_req, reply) => reply.redirect("/kontrol-do#gerbang"));
   app.get("/estimator",  (_req, reply) => reply.header("Cache-Control", NC).sendFile("estimator.html"));
 
   // Kabar Pesanan: customer order notifications (config + test pipeline, stub channel by default).
@@ -163,7 +167,8 @@ async function main(): Promise<void> {
   // "Pesan" tab: WhatsApp-style conversations on the notification number, with admin replies.
   await app.register(notifyChatRoutes);
   await app.register(notifyDispatchRoutes);
-  await app.register(kirimRoutes);
+  // PRD §23: Kontrol DO (plan, gate, dashboard, sales, SPB).
+  await app.register(kontrolRoutes);
 
   // [A] Scraper APIs.
   await app.register(enrichRoutes);

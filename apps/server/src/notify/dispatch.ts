@@ -229,6 +229,9 @@ export async function undoDispatch(db: AnySql, doId: string, by: string | null):
  * equal to what staff already told the customer changes nothing.
  */
 export async function sweepErpReschedules(db: AnySql, now: Date): Promise<number> {
+  // §23 D12: once the plan is the schedule, a Selaras sj_date edit is not news to the customer.
+  const [src] = await db<{ v: string | null }[]>`select to_jsonb(s) ->> 'schedule_source' as v from notify_settings s where id = 1`;
+  if (src?.v === "plan") return 0;
   const today = wibDate(now);
   // A cancelled or deleted DO closes its reschedule request (PRD §21.5).
   await db`

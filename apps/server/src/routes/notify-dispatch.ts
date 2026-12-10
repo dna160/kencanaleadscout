@@ -11,7 +11,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { normalizeNumber } from "@kencana/core";
-import { newPinRecord } from "../notify/factory.js";
+import { getGatewayAdmin } from "../notify/channel.js";
 import { config } from "../config.js";
 import { getSql } from "../db/client.js";
 import { DispatchError, keepSchedule, listDispatch, markDispatch, undoDispatch } from "../notify/dispatch.js";
@@ -127,6 +127,19 @@ export async function notifyDispatchRoutes(app: FastifyInstance): Promise<void> 
    * only the fields sent are changed. Numbers are normalized to E.164; an
    * empty string clears a single number.
    */
+  /** §23.6.6: the groups the notification number is in, to pick the coordination group. */
+  app.get("/api/notify/groups", async (req, reply) => {
+    if (!authorized(req, reply)) return;
+    const gw = getGatewayAdmin();
+    if (!gw) return reply.code(503).send({ error: "Gateway WhatsApp belum terpasang." });
+    try {
+      const groups = await gw.groups();
+      return { groups: groups.sort((a, b) => a.name.localeCompare(b.name)) };
+    } catch (err) {
+      return reply.code(502).send({ error: `Gagal membaca grup: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  });
+
   app.put("/api/notify/dispatch/settings", async (req, reply) => {
     if (!authorized(req, reply)) return;
     const db = getSql();
@@ -184,24 +197,25 @@ export async function notifyDispatchRoutes(app: FastifyInstance): Promise<void> 
       if (numbers.length > 10) errors.push("Paling banyak 10 nomor.");
       set["dispatch_remind_numbers"] = numbers;
     }
-    if (b["factoryPin"] !== undefined) {
-      const pin = typeof b["factoryPin"] === "string" ? b["factoryPin"].trim() : "";
-      if (!pin) {
-        set["factory_pin_hash"] = null;
-        set["factory_pin_salt"] = null;
-      } else if (!/^\d{4,8}$/.test(pin)) {
-        errors.push("PIN gudang harus 4–8 angka.");
-      } else {
-        const rec = newPinRecord(pin);
-        set["factory_pin_hash"] = rec.hash;
-        set["factory_pin_salt"] = rec.salt;
+    // §23 D12: where "dijadwalkan" comes from (the cut-over switch).
+    if (b["scheduleSource"] !== undefined) {
+      if (b["scheduleSource"] !== "plan" && b["scheduleSource"] !== "do_created") errors.push("scheduleSource harus plan atau do_created.");
+      else set["schedule_source"] = b["scheduleSource"];
+    }
+    // §23.6.6: the coordination group for the 13:00 reminder (picked from the gateway's groups).
+    if (b["coordGroupJid"] !== undefined) {
+      const jid = typeof b["coordGroupJid"] === "string" ? b["coordGroupJid"].trim() : "";
+      if (jid && !/^[\d-]{8,64}@g\.us$/.test(jid)) errors.push("Grup WhatsApp tidak valid.");
+      else {
+        set["coord_group_jid"] = jid || null;
+        set["coord_group_name"] = jid && typeof b["coordGroupName"] === "string" ? b["coordGroupName"].trim().slice(0, 100) || null : null;
       }
     }
     if (errors.length) return reply.code(400).send({ error: errors[0] });
     if (Object.keys(set).length) {
       await db`update notify_settings set ${db(set)}, updated_at = now() where id = 1`;
     }
-    req.log.info({ actor: actor(req), fields: Object.keys(set).filter((k) => !k.startsWith("factory_pin_")).concat(set["factory_pin_salt"] !== undefined ? ["factoryPin"] : []) }, "notify delivery/reply settings changed");
+    req.log.info({ actor: actor(req), fields: Object.keys(set) }, "notify delivery/reply settings changed");
     return { settings: await readSettings(db) };
   });
 }
@@ -210,7 +224,13 @@ export interface DeliverySettings {
   remindHour: number;
   remindNumbers: string[];
   remindedOn: string | null;
-  factoryPinSet: boolean;
+  /** §23 D12: "plan" = Kontrol DO plan is the schedule; "do_created" = as before. */
+  scheduleSource: "plan" | "do_created";
+  coordGroupJid: string | null;
+  coordGroupName: string | null;
+  /** Kontrol DO page PINs set (no secrets) and active guards. */
+  kdRoles: Record<string, boolean>;
+  kdGuards: number;
   morningNotice: boolean;
   morningHour: number;
   salesAdminNumber: string | null;
@@ -224,14 +244,29 @@ export interface DeliverySettings {
 export async function readSettings(db: any): Promise<DeliverySettings> {
   const [s] = await db`
     select dispatch_remind_hour, dispatch_remind_numbers, to_char(dispatch_reminded_on, 'YYYY-MM-DD') as reminded_on,
-           factory_pin_hash is not null as factory_pin_set, depart_morning_notice, morning_notice_hour,
-           sales_admin_number, warehouse_number, escalation_number, reply_agent, reply_debounce_s
-      from notify_settings where id = 1`;
+           depart_morning_notice, morning_notice_hour,
+           sales_admin_number, warehouse_number, escalation_number, reply_agent, reply_debounce_s,
+           to_jsonb(s) ->> 'schedule_source' as schedule_source, to_jsonb(s) ->> 'coord_group_jid' as coord_group_jid,
+           to_jsonb(s) ->> 'coord_group_name' as coord_group_name
+      from notify_settings s where id = 1`;
+  const [k] = await db`select to_regclass('kd_access') is not null as yes`;
+  const kdRoles: Record<string, boolean> = {};
+  let kdGuards = 0;
+  if (k?.yes) {
+    for (const r of ["admin", "manager", "sales", "accounting"]) kdRoles[r] = false;
+    for (const a of await db`select role from kd_access where pin_hash is not null`) kdRoles[a.role] = true;
+    const [g] = await db`select count(*)::int as n from kd_guards where active`;
+    kdGuards = g?.n ?? 0;
+  }
   return {
     remindHour: s?.dispatch_remind_hour ?? 13,
     remindNumbers: s?.dispatch_remind_numbers ?? [],
     remindedOn: s?.reminded_on ?? null,
-    factoryPinSet: s?.factory_pin_set ?? false,
+    scheduleSource: s?.schedule_source === "plan" ? "plan" : "do_created",
+    coordGroupJid: s?.coord_group_jid ?? null,
+    coordGroupName: s?.coord_group_name ?? null,
+    kdRoles,
+    kdGuards,
     morningNotice: s?.depart_morning_notice ?? false,
     morningHour: s?.morning_notice_hour ?? 8,
     salesAdminNumber: s?.sales_admin_number ?? null,

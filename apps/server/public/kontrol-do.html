@@ -1,0 +1,944 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<title>Kontrol DO</title>
+<style>
+  :root{
+    --bg:#f2f4f7; --card:#fff; --ink:#17233b; --ink-2:#475569; --muted:#6b7280; --line:#e5e7eb;
+    --go:#157a46; --go-ink:#fff; --red:#9b2226; --warn-bg:#fef3c7; --warn-ink:#7a4f08;
+    --ok-bg:#dcfce7; --ok-ink:#15803d; --neg-bg:#fee2e2; --neg-ink:#b91c1c; --info-bg:#e0e7ff; --info-ink:#3730a3; --focus:#1d4ed8;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font-family:var(--sans);background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;padding-bottom:120px}
+  header{position:sticky;top:0;z-index:10;background:var(--ink);color:#fff}
+  header .row{display:flex;justify-content:space-between;align-items:center;gap:10px;max-width:1100px;margin:0 auto;padding:10px 16px 6px}
+  header h1{font-size:18px;margin:0}
+  header .sub{font-size:12px;color:#c7cfde;margin-top:2px}
+  header button,header a.hb{font:inherit;font-size:13px;background:none;border:1px solid #475569;color:#fff;border-radius:8px;padding:6px 10px;min-height:36px;text-decoration:none;display:inline-flex;align-items:center}
+  nav{display:flex;gap:4px;max-width:1100px;margin:0 auto;padding:0 12px 8px;overflow-x:auto}
+  nav a{color:#c7cfde;text-decoration:none;font-size:14px;font-weight:600;padding:8px 12px;border-radius:8px;white-space:nowrap}
+  nav a.on{background:#fff;color:var(--ink)}
+  .wrap{max-width:1100px;margin:0 auto;padding:14px 16px}
+  .narrow{max-width:640px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  label{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin-bottom:4px}
+  input,select,textarea{font:inherit;font-size:16px;width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;min-height:44px;background:#fff;color:var(--ink)}
+  input[type=checkbox]{width:22px;height:22px;min-height:0;padding:0;flex:0 0 22px;margin:0}
+  input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+  .btn{font:inherit;font-weight:700;font-size:15px;border:none;border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer;background:var(--ink);color:#fff}
+  .btn.go{background:var(--go);color:var(--go-ink)}
+  .btn.big{font-size:17px;min-height:54px;width:100%}
+  .btn.ghost{background:#fff;color:var(--ink);border:1px solid #cbd5e1}
+  .btn.danger{background:#fff;color:var(--neg-ink);border:1px solid #fecaca}
+  .btn.sm{font-size:13px;min-height:36px;padding:6px 10px}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .muted{color:var(--muted);font-size:13px}
+  .err{background:var(--neg-bg);color:var(--neg-ink);border-radius:10px;padding:10px 12px;font-size:14px;margin-top:10px}
+  .note{background:var(--warn-bg);color:var(--warn-ink);border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.45;margin-bottom:12px}
+  h2{font-size:15px;margin:18px 0 8px;color:var(--ink-2);display:flex;align-items:center;gap:8px}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
+  .bar > *{flex:0 0 auto}
+  .bar .grow{flex:1 1 200px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+  .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:12px}
+  .kpi > div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .kpi .k{font-size:12px;color:var(--muted)}
+  .kpi .v{font-size:26px;font-weight:800;margin-top:2px}
+  .do{display:flex;gap:10px;align-items:flex-start;padding:12px 2px;border-top:1px solid var(--line)}
+  .do:first-child{border-top:none}
+  .do .main{flex:1;min-width:0}
+  .do .sj{font-weight:800;font-size:15px;word-break:break-word}
+  .do .cust{font-size:14px;margin-top:2px;font-weight:600}
+  .do .addr{font-size:13px;color:var(--ink-2);margin-top:2px;line-height:1.4}
+  .do .meta{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.5}
+  .do .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .chip{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:3px 9px;background:#e5e7eb;color:#374151;margin:2px 4px 2px 0;white-space:nowrap}
+  .chip.ok{background:var(--ok-bg);color:var(--ok-ink)}
+  .chip.wait{background:var(--warn-bg);color:var(--warn-ink)}
+  .chip.neg{background:var(--neg-bg);color:var(--neg-ink)}
+  .chip.info{background:var(--info-bg);color:var(--info-ink)}
+  .alert{color:var(--neg-ink);font-weight:700}
+  .late{color:var(--neg-ink);font-weight:700}
+  .empty{text-align:center;color:var(--muted);padding:22px 10px;font-size:14px}
+  .seg{display:inline-flex;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden}
+  .seg button{font:inherit;font-size:14px;font-weight:600;border:none;background:#fff;color:var(--ink);padding:8px 12px;min-height:42px;cursor:pointer}
+  .seg button.on{background:var(--ink);color:#fff}
+  .dock{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 20px rgba(0,0,0,.08);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+  .dock .in{max-width:1100px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  dialog{border:none;border-radius:16px;padding:0;width:min(640px,calc(100vw - 24px));max-height:calc(100vh - 24px)}
+  dialog.wide{width:min(1000px,calc(100vw - 24px))}
+  dialog::backdrop{background:rgba(15,23,42,.55)}
+  .dlg{padding:18px}
+  .dlg h3{margin:0 0 4px;font-size:18px}
+  .dlg .fld{margin-top:12px}
+  .dlg .btns{display:flex;gap:10px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+  .gatechk{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:12px;border:2px solid #fde68a;background:#fffbeb;border-radius:12px;font-size:16px;font-weight:700;line-height:1.35;cursor:pointer}
+  .gatechk input{width:26px;height:26px;flex:0 0 26px}
+  .truck h3{margin:0;font-size:17px}
+  .truck .who{font-size:14px;color:var(--ink-2);margin-top:2px}
+  .tick{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line);cursor:pointer}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  .scroll{overflow-x:auto}
+  .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 16px;border-radius:12px;font-size:14px;max-width:calc(100vw - 32px);z-index:60;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+  a.tel{color:var(--focus);font-weight:700;text-decoration:none}
+  [hidden]{display:none !important}
+  @media (max-width:640px){ .hide-sm{display:none} }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <div><h1>Kontrol DO</h1><div class="sub" id="hdrSub">PT Kencana Panelindo</div></div>
+    <div style="display:flex;gap:6px"><button id="lockBtn" type="button" hidden>Kunci</button><a class="hb" href="/">Beranda</a></div>
+  </div>
+  <nav id="nav">
+    <a href="#rencana" data-v="rencana">Rencana Kirim</a>
+    <a href="#gerbang" data-v="gerbang">Gerbang</a>
+    <a href="#dashboard" data-v="dashboard">Dashboard</a>
+    <a href="#sales" data-v="sales">DO Harian</a>
+    <a href="#spb" data-v="spb">SPB</a>
+  </nav>
+</header>
+
+<main class="wrap" id="main">
+  <!-- PIN gate, shared by every view -->
+  <section id="pinView" class="card narrow" style="margin:20px auto" hidden>
+    <form id="pinForm">
+      <div id="pinTitle" style="font-weight:800;font-size:17px;margin-bottom:10px"></div>
+      <div id="nameFld" class="fld" style="margin-bottom:10px">
+        <label for="actor">Nama Anda</label>
+        <input id="actor" type="text" autocomplete="name" maxlength="60" placeholder="mis. Rina (admin gudang)" />
+      </div>
+      <label for="pin" id="pinLbl">PIN</label>
+      <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required />
+      <div style="margin-top:12px"><button class="btn go big" type="submit">Masuk</button></div>
+      <div class="err" id="pinErr" hidden></div>
+    </form>
+  </section>
+
+  <!-- Rencana Kirim (admin gudang) -->
+  <section id="v-rencana" hidden>
+    <div class="bar">
+      <div><label for="rDate">Tanggal rencana</label><input id="rDate" type="date" /></div>
+      <div class="grow"><label for="rSearch">Cari</label><input id="rSearch" type="search" placeholder="No. DO, SO, pelanggan, driver…" /></div>
+      <div class="seg" id="rFilter"><button data-f="todo" class="on">Belum</button><button data-f="date">Tanggal ini</button><button data-f="all">Semua</button></div>
+    </div>
+    <div class="bar">
+      <button class="btn ghost sm" id="rManual" type="button">+ DO manual</button>
+      <button class="btn ghost sm" id="rImport" type="button">Impor Excel</button>
+      <button class="btn ghost sm" id="rLists" type="button">Driver &amp; truk</button>
+      <button class="btn ghost sm" id="rReload" type="button">Muat ulang</button>
+    </div>
+    <div id="rNote" class="note" hidden></div>
+    <div id="rList"></div>
+  </section>
+
+  <!-- Gerbang (satpam) -->
+  <section id="v-gerbang" class="narrow" style="margin:0 auto" hidden>
+    <div class="note">Tekan <b>Keluar</b> hanya setelah truk <b>benar-benar keluar gerbang</b>. Pelanggan dikabari "sedang dikirim" beberapa menit kemudian; selama itu masih bisa dibatalkan.</div>
+    <div id="gList"></div>
+  </section>
+
+  <!-- Dashboard (manager / HO) -->
+  <section id="v-dashboard" hidden>
+    <div class="bar">
+      <div><label for="dDate">Tanggal</label><input id="dDate" type="date" /></div>
+      <div class="seg" id="dTab"><button data-t="queue" class="on">Antrean</button><button data-t="driver">Per driver</button><button data-t="day">Riwayat tanggal</button><button data-t="guards">Satpam</button></div>
+      <button class="btn ghost sm" id="dReload" type="button">Muat ulang</button>
+    </div>
+    <div class="kpi" id="dKpi"></div>
+    <div id="dBody"></div>
+  </section>
+
+  <!-- DO Harian (sales) -->
+  <section id="v-sales" hidden>
+    <div class="bar">
+      <div><label for="sDate">Tanggal</label><input id="sDate" type="date" /></div>
+      <div class="grow"><label for="sRep">Sales</label><select id="sRep"><option value="">Semua sales</option></select></div>
+      <div class="grow"><label for="sSearch">Cari</label><input id="sSearch" type="search" placeholder="No. DO, SO, pelanggan…" /></div>
+    </div>
+    <div class="kpi" id="sKpi"></div>
+    <div id="sList"></div>
+  </section>
+
+  <!-- SPB (accounting) -->
+  <section id="v-spb" hidden>
+    <div class="kpi" id="pKpi"></div>
+    <div class="bar"><div class="grow"><label for="pSearch">Cari</label><input id="pSearch" type="search" placeholder="No. DO, SO, pelanggan, driver…" /></div></div>
+    <div id="pList"></div>
+  </section>
+</main>
+
+<!-- Plan dock: appears when DOs are ticked in Rencana -->
+<div class="dock" id="dock" hidden>
+  <div class="in">
+    <b id="dockN"></b>
+    <button class="btn go" id="dockPlan" type="button">Rencanakan…</button>
+    <button class="btn ghost" id="dockClear" type="button">Batal pilih</button>
+  </div>
+</div>
+
+<dialog id="planDlg"><form class="dlg" id="planForm" method="dialog">
+  <h3>Rencana kirim</h3>
+  <div class="muted" id="planWhat"></div>
+  <div class="grid" style="margin-top:6px">
+    <div class="fld"><label for="pDateIn">Tanggal keluar</label><input id="pDateIn" type="date" required /></div>
+    <div class="fld"><label>Cara</label>
+      <div class="seg" id="pMode"><button type="button" data-m="antar" class="on">Antar</button><button type="button" data-m="diambil">Diambil</button><button type="button" data-m="ekspedisi">Ekspedisi</button></div></div>
+  </div>
+  <div id="pAntar" class="grid">
+    <div class="fld"><label for="pDriver">Driver</label><input id="pDriver" list="dlDrivers" autocomplete="off" placeholder="Kosongkan bila belum ada" /></div>
+    <div class="fld"><label for="pPhone">HP driver</label><input id="pPhone" type="tel" inputmode="tel" autocomplete="off" placeholder="0812-…" /></div>
+    <div class="fld"><label for="pPlate">No. polisi</label><input id="pPlate" list="dlVehicles" autocomplete="off" placeholder="B 9012 KCN" /></div>
+    <div class="fld"><label for="pTrip">Rit</label><select id="pTrip"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
+  </div>
+  <div id="pEks" class="grid" hidden>
+    <div class="fld"><label for="pEksName">Nama ekspedisi</label><input id="pEksName" autocomplete="off" /></div>
+    <div class="fld"><label for="pEksContact">Kontak ekspedisi (opsional)</label><input id="pEksContact" autocomplete="off" /></div>
+  </div>
+  <div class="grid">
+    <div class="fld"><label for="pBiaya">Biaya (opsional)</label><input id="pBiaya" inputmode="numeric" autocomplete="off" placeholder="Rp" /></div>
+    <div class="fld"><label for="pNote">Catatan (opsional)</label><input id="pNote" autocomplete="off" maxlength="200" /></div>
+  </div>
+  <p class="muted" id="planTell" style="margin:12px 0 0"></p>
+  <div class="err" id="planErr" hidden></div>
+  <div class="btns"><button class="btn ghost" value="cancel" type="button" data-close>Batal</button><button class="btn go" id="planSave" type="submit">Simpan rencana</button></div>
+</form></dialog>
+<datalist id="dlDrivers"></datalist>
+<datalist id="dlVehicles"></datalist>
+
+<dialog id="manualDlg"><form class="dlg" id="manualForm" method="dialog">
+  <h3>DO manual</h3>
+  <div class="muted">DO yang tidak ada di Selaras (mis. "0305 A-/12/26"). Pelanggan DO manual tidak menerima pesan WhatsApp.</div>
+  <div class="grid">
+    <div class="fld"><label for="mNo">No. DO</label><input id="mNo" required maxlength="60" /></div>
+    <div class="fld"><label for="mSo">No. SO (opsional)</label><input id="mSo" maxlength="60" /></div>
+    <div class="fld"><label for="mCust">Pelanggan</label><input id="mCust" maxlength="120" /></div>
+    <div class="fld"><label for="mPhone">HP pelanggan</label><input id="mPhone" type="tel" maxlength="30" /></div>
+  </div>
+  <div class="fld"><label for="mAddr">Alamat</label><input id="mAddr" maxlength="300" /></div>
+  <div class="fld"><label for="mItems">Barang</label><input id="mItems" maxlength="300" /></div>
+  <div class="grid">
+    <div class="fld"><label for="mSheets">Lembar</label><input id="mSheets" inputmode="numeric" /></div>
+    <div class="fld"><label for="mM2">m²</label><input id="mM2" inputmode="decimal" /></div>
+  </div>
+  <div class="err" id="manualErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" type="submit">Tambah</button></div>
+</form></dialog>
+
+<dialog id="importDlg" class="wide"><div class="dlg">
+  <h3>Impor Excel rencana</h3>
+  <div class="muted">File rencana harian dari grup HO. Baris dicocokkan dengan DO di Selaras; yang tidak ada dibuat sebagai DO manual.</div>
+  <div class="bar" style="margin-top:12px">
+    <div><label for="iDate">Tanggal rencana</label><input id="iDate" type="date" /></div>
+    <div class="grow"><label for="iFile">File (.xlsx)</label><input id="iFile" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" /></div>
+    <button class="btn ghost" id="iPreview" type="button">Pratinjau</button>
+  </div>
+  <div id="iOut"></div>
+  <div class="err" id="iErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Tutup</button><button class="btn go" id="iApply" type="button" disabled>Terapkan</button></div>
+</div></dialog>
+
+<dialog id="listsDlg" class="wide"><div class="dlg">
+  <h3>Driver &amp; truk</h3>
+  <div class="grid" style="align-items:start">
+    <div>
+      <h2>Driver</h2>
+      <form class="bar" id="drvForm"><div class="grow"><input id="drvName" placeholder="Nama" required /></div><div class="grow"><input id="drvPhone" placeholder="HP" type="tel" /></div><button class="btn sm" type="submit">Simpan</button></form>
+      <div id="drvList"></div>
+    </div>
+    <div>
+      <h2>Truk</h2>
+      <form class="bar" id="vehForm"><div class="grow"><input id="vehPlate" placeholder="B 9012 KCN" required /></div><div><select id="vehOwner"><option value="own">Milik sendiri</option><option value="hired">Sewa</option></select></div><button class="btn sm" type="submit">Simpan</button></form>
+      <div id="vehList"></div>
+    </div>
+  </div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Tutup</button></div>
+</div></dialog>
+
+<dialog id="logDlg"><div class="dlg">
+  <h3 id="logTitle">Riwayat</h3>
+  <div id="logBody" class="scroll"></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Tutup</button></div>
+</div></dialog>
+
+<dialog id="tundaDlg"><form class="dlg" id="tundaForm" method="dialog">
+  <h3>Tunda pengiriman</h3>
+  <div class="muted" id="tundaWhat"></div>
+  <div class="fld"><label for="tDate">Tanggal baru</label><input id="tDate" type="date" /></div>
+  <label class="gatechk" style="border-color:#e5e7eb;background:#f8fafc;font-weight:600;font-size:15px"><input type="checkbox" id="tUnknown" /> Tanggal belum pasti</label>
+  <p class="muted" id="tundaTell"></p>
+  <div class="err" id="tundaErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" type="submit">Tunda</button></div>
+</form></dialog>
+
+<dialog id="exitDlg"><form class="dlg" id="exitForm" method="dialog">
+  <h3>Truk keluar</h3>
+  <div class="muted" id="exitWhat"></div>
+  <div class="grid">
+    <div class="fld"><label for="ePlate">No. polisi truk</label><input id="ePlate" autocomplete="off" /></div>
+    <div class="fld"><label for="eDriver">Driver</label><input id="eDriver" autocomplete="off" /></div>
+  </div>
+  <div class="muted" style="margin-top:6px">Ubah bila berbeda dari rencana; perubahan tercatat atas nama Anda.</div>
+  <label class="gatechk"><input type="checkbox" id="eSure" /> Truk sudah keluar gerbang</label>
+  <div class="err" id="exitErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" id="exitGo" type="submit" disabled>Keluar</button></div>
+</form></dialog>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ss = { get: (k) => { try { return sessionStorage.getItem(k) || ""; } catch { return ""; } }, set: (k, v) => { try { v ? sessionStorage.setItem(k, v) : sessionStorage.removeItem(k); } catch {} } };
+  const ls = { get: (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+  const toast = (m) => { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, 3200); };
+  const HARI = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+  const BLN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+  const day = (iso) => { if (!iso) return "-"; const d = new Date(iso + "T00:00:00Z"); return `${HARI[d.getUTCDay()]}, ${d.getUTCDate()} ${BLN[d.getUTCMonth()]}`; };
+  const hm = (ts) => ts ? new Date(ts).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" }) : "";
+  const addDays = (iso, n) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const qty = (r) => r.sheets ? `${r.sheets} lembar${r.m2 ? ` · ${Number(r.m2).toLocaleString("id-ID", { maximumFractionDigits: 1 })} m²` : ""}` : "";
+  const local = (e) => e ? e.replace(/^\+62/, "0") : "";
+  document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+
+  // ── Access ────────────────────────────────────────────────────────────────
+  const VIEWS = {
+    rencana: { role: "admin", title: "Rencana Kirim", pinLabel: "PIN admin gudang" },
+    gerbang: { role: "gate", title: "Gerbang", pinLabel: "PIN satpam (milik Anda)" },
+    dashboard: { role: "manager", title: "Dashboard", pinLabel: "PIN manager" },
+    sales: { role: "sales", title: "DO Harian", pinLabel: "PIN sales" },
+    spb: { role: "accounting", title: "SPB", pinLabel: "PIN accounting" },
+  };
+  let view = "rencana";
+  let TODAY = null;
+  let MODE = null;
+
+  async function api(path, opts = {}) {
+    const v = VIEWS[view];
+    const headers = { ...(opts.body && !(opts.body instanceof FormData) ? { "content-type": "application/json" } : {}) };
+    const tok = ss.get("notifyToken");
+    if (tok) headers["x-notify-token"] = tok;
+    if (v.role !== "gate") headers["x-kd-role"] = v.role;
+    const pin = ss.get("kd.pin." + v.role);
+    if (pin) headers["x-kd-pin"] = pin;
+    const who = ls.get("kd.actor");
+    if (who) headers["x-kd-actor"] = who;
+    const res = await fetch(path, { ...opts, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403 || res.status === 429) {
+      const e = new Error(data.error || `HTTP ${res.status}`); e.auth = true; throw e;
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+  const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+
+  function showPin(msg) {
+    const v = VIEWS[view];
+    document.querySelectorAll("main > section").forEach((s) => { s.hidden = s.id !== "pinView"; });
+    $("pinView").hidden = false;
+    $("pinTitle").textContent = `Kontrol DO · ${v.title}`;
+    $("pinLbl").textContent = v.pinLabel;
+    $("nameFld").hidden = v.role === "gate";
+    $("actor").value = ls.get("kd.actor");
+    $("pin").value = "";
+    $("pinErr").hidden = !msg; $("pinErr").textContent = msg || "";
+    $("lockBtn").hidden = true;
+    $("dock").hidden = true;
+    setTimeout(() => ($("nameFld").hidden || $("actor").value ? $("pin") : $("actor")).focus(), 30);
+  }
+  $("pinForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const v = VIEWS[view];
+    if (v.role !== "gate") {
+      const a = $("actor").value.trim();
+      if (!a) { $("pinErr").hidden = false; $("pinErr").textContent = "Isi nama Anda."; return; }
+      ls.set("kd.actor", a);
+    }
+    ss.set("kd.pin." + v.role, $("pin").value.trim());
+    open();
+  });
+  $("lockBtn").addEventListener("click", () => { ss.set("kd.pin." + VIEWS[view].role, ""); showPin(); });
+  function authFail(e) {
+    if (e.auth) { ss.set("kd.pin." + VIEWS[view].role, ""); showPin(e.message); return true; }
+    return false;
+  }
+
+  // ── Routing ───────────────────────────────────────────────────────────────
+  function route() {
+    const h = (location.hash || "").slice(1);
+    view = VIEWS[h] ? h : (ls.get("kd.view") || "rencana");
+    if (!VIEWS[view]) view = "rencana";
+    ls.set("kd.view", view);
+    document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.v === view));
+    $("hdrSub").textContent = VIEWS[view].title;
+    document.title = `Kontrol DO · ${VIEWS[view].title}`;
+    open();
+  }
+  window.addEventListener("hashchange", route);
+
+  let timer = null;
+  async function open() {
+    clearTimeout(timer);
+    const v = VIEWS[view];
+    if (!ss.get("kd.pin." + v.role) && !ss.get("notifyToken")) return showPin();
+    if (v.role !== "gate" && !ls.get("kd.actor") && !ss.get("notifyToken")) return showPin();
+    document.querySelectorAll("main > section").forEach((s) => { s.hidden = s.id !== "v-" + view; });
+    $("lockBtn").hidden = false;
+    $("dock").hidden = true;
+    try {
+      if (view === "rencana") await loadRencana();
+      else if (view === "gerbang") await loadGate();
+      else if (view === "dashboard") await loadDash();
+      else if (view === "sales") await loadSales();
+      else if (view === "spb") await loadSpb();
+    } catch (e) {
+      if (!authFail(e)) toast(e.message);
+    }
+    // Keep the screen fresh (not while a dialog is open).
+    timer = setTimeout(function tick() {
+      if (document.querySelector("dialog[open]") || SEL.size) { timer = setTimeout(tick, 30000); return; }
+      open();
+    }, view === "gerbang" ? 30000 : 90000);
+  }
+
+  // ── Shared row rendering ──────────────────────────────────────────────────
+  const MODE_LABEL = { antar: "Antar", diambil: "Diambil", ekspedisi: "Ekspedisi" };
+  function planChip(r) {
+    if (r.status === "out") return `<span class="chip ok">Keluar ${esc(hm(r.out_at))}${r.out_by ? ` · ${esc(r.out_by)}` : ""}</span>`;
+    if (r.status === "delayed") return `<span class="chip wait">Ditunda${r.plan_date ? ` ke ${esc(day(r.plan_date))}` : ", tanggal belum pasti"}</span>`;
+    if (r.status === "planned") {
+      const who = r.mode === "antar"
+        ? [r.driver_name || "driver belum ada", r.vehicle_plate, r.trip > 1 ? `rit ${r.trip}` : null].filter(Boolean).join(" · ")
+        : r.mode === "ekspedisi" ? (r.ekspedisi_name || "ekspedisi") : "diambil pelanggan";
+      return `<span class="chip info">${esc(day(r.plan_date))} · ${esc(MODE_LABEL[r.mode])}: ${esc(who)}</span>`;
+    }
+    return `<span class="chip neg">Belum direncanakan</span>`;
+  }
+  const MSG = { sent: "terkirim", queued: "terkirim", stubbed: "terkirim (uji)", pending: "menunggu", held: "ditahan", cancelled: "batal", skipped: "tidak dikirim", failed: "gagal", unreachable: "tak terjangkau", sending: "mengirim" };
+  const msgChip = (r) => r.source === "manual" ? `<span class="chip">DO manual: tanpa WhatsApp</span>` : r.msg_status ? `<span class="chip">Pesan: ${esc(MSG[r.msg_status] || r.msg_status)}</span>` : "";
+  function ageText(r) {
+    if (r.age_days == null) return "";
+    if (r.status !== "unplanned" && r.status !== "delayed") return "";
+    return r.age_days > 0 ? `<span class="late">${r.age_days} hari</span>` : "hari ini";
+  }
+  function doBlock(r, extra = "") {
+    return `<div class="main">
+      <div class="sj">${esc(r.no_do)}${r.so_no ? ` <span class="muted" style="font-weight:600">· ${esc(r.so_no)}</span>` : ""}</div>
+      <div class="cust">${esc(r.customer || "-")}</div>
+      ${r.address ? `<div class="addr">${esc(r.address)}</div>` : ""}
+      <div class="meta">${[qty(r), r.items ? esc(r.items) : "", r.sj_date ? `DO ${esc(day(r.sj_date))}` : "", ageText(r), r.sales ? `Sales: ${esc(r.sales)}` : ""].filter(Boolean).join(" · ")}</div>
+      <div style="margin-top:6px">${planChip(r)}${msgChip(r)}${r.driver_change ? `<span class="chip neg">Driver berubah ${esc(r.driver_change)}</span>` : ""}</div>
+      ${r.note ? `<div class="meta">Catatan: ${esc(r.note)}</div>` : ""}
+      ${extra}
+    </div>`;
+  }
+
+  // ── Rencana Kirim ─────────────────────────────────────────────────────────
+  let Q = null;
+  const SEL = new Set();
+  let rFilter = "todo";
+  function setLists(d) {
+    $("dlDrivers").innerHTML = (d.drivers || []).filter((x) => x.active).map((x) => `<option value="${esc(x.name)}">${esc(local(x.phone_e164))}</option>`).join("");
+    $("dlVehicles").innerHTML = (d.vehicles || []).filter((x) => x.active).map((x) => `<option value="${esc(x.plate)}">${x.owner === "hired" ? "sewa" : ""}</option>`).join("");
+  }
+  async function loadRencana() {
+    if (!$("rDate").value) $("rDate").value = ls.get("kd.rDate") || "";
+    const date = $("rDate").value;
+    Q = await api("/api/kd/queue" + (date ? "?date=" + date : ""));
+    TODAY = Q.today; MODE = Q.mode;
+    if (!$("rDate").value || $("rDate").value < Q.today) $("rDate").value = Q.date < Q.today ? Q.today : Q.date;
+    setLists(Q);
+    renderRencana();
+  }
+  function match(r, q) {
+    if (!q) return true;
+    return [r.no_do, r.so_no, r.customer, r.address, r.driver_name, r.vehicle_plate, r.sales, r.ekspedisi_name].some((x) => x && x.toLowerCase().includes(q));
+  }
+  function renderRencana() {
+    const date = $("rDate").value;
+    const q = $("rSearch").value.trim().toLowerCase();
+    const rows = Q.rows.filter((r) => match(r, q));
+    const todo = rows.filter((r) => r.status === "unplanned" || r.status === "delayed")
+      .sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0));
+    const onDate = rows.filter((r) => r.status === "planned" && r.plan_date === date);
+    const other = rows.filter((r) => r.status === "planned" && r.plan_date !== date);
+    const out = rows.filter((r) => r.status === "out");
+    $("rNote").hidden = false;
+    $("rNote").innerHTML = `${todo.length} DO belum direncanakan · ${onDate.length} direncanakan ${esc(day(date))}. ` +
+      (MODE === "on" ? "Mode LIVE: pelanggan DO Selaras dikabari saat DO direncanakan (bila 'Dijadwalkan' sudah dari Kontrol DO)."
+        : MODE === "shadow" ? "Mode SHADOW: contoh pesan hanya ke sales." : "Pesan WhatsApp mati.");
+    const sec = (title, list, selectable) => !list.length ? "" : `<h2>${title} <span class="muted">(${list.length})</span></h2>
+      <div class="card">${list.map((r) => `<div class="do" data-ref="${esc(r.do_ref)}">
+        ${selectable && r.status !== "out" ? `<input type="checkbox" data-sel="${esc(r.do_ref)}" ${SEL.has(r.do_ref) ? "checked" : ""} aria-label="Pilih ${esc(r.no_do)}" />` : ""}
+        ${doBlock(r, `<div class="acts">
+          ${r.status !== "out" ? `<button class="btn ghost sm" data-edit="${esc(r.do_ref)}" type="button">${r.status === "planned" ? "Ubah" : "Rencanakan"}</button>` : ""}
+          ${r.plan_id ? `<button class="btn ghost sm" data-log="${esc(r.do_ref)}" type="button">Riwayat</button>` : ""}
+        </div>`)}
+      </div>`).join("")}</div>`;
+    let html = "";
+    if (rFilter === "todo") html = sec("Belum direncanakan (terlama dulu)", todo, true) + sec(`Direncanakan ${esc(day(date))}`, onDate, true);
+    else if (rFilter === "date") html = sec(`Direncanakan ${esc(day(date))}`, onDate, true) + sec(`Keluar`, out.filter((r) => r.plan_date === date || (r.out_at && r.out_at.slice(0, 10) === date)), false);
+    else html = sec("Belum direncanakan", todo, true) + sec(`Direncanakan ${esc(day(date))}`, onDate, true) + sec("Direncanakan tanggal lain", other, true) + sec("Sudah keluar", out, false);
+    $("rList").innerHTML = html || `<div class="card"><div class="empty">Tidak ada DO.</div></div>`;
+    $("rList").querySelectorAll("[data-sel]").forEach((c) => c.addEventListener("change", () => { c.checked ? SEL.add(c.dataset.sel) : SEL.delete(c.dataset.sel); dock(); }));
+    $("rList").querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => openPlan([b.dataset.edit])));
+    $("rList").querySelectorAll("[data-log]").forEach((b) => b.addEventListener("click", () => openLog(b.dataset.log)));
+    dock();
+  }
+  function dock() {
+    $("dock").hidden = view !== "rencana" || !SEL.size;
+    $("dockN").textContent = `${SEL.size} DO dipilih`;
+  }
+  $("dockClear").addEventListener("click", () => { SEL.clear(); renderRencana(); });
+  $("dockPlan").addEventListener("click", () => openPlan([...SEL]));
+  $("rDate").addEventListener("change", () => { ls.set("kd.rDate", $("rDate").value); loadRencana().catch((e) => authFail(e) || toast(e.message)); });
+  $("rSearch").addEventListener("input", () => Q && renderRencana());
+  $("rReload").addEventListener("click", () => open());
+  $("rFilter").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    rFilter = b.dataset.f; $("rFilter").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); renderRencana();
+  }));
+
+  // Plan dialog
+  let planRefs = [];
+  let planMode = "antar";
+  function setMode(m) {
+    planMode = m;
+    $("pMode").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+    $("pAntar").hidden = m !== "antar";
+    $("pEks").hidden = m !== "ekspedisi";
+    tellText();
+  }
+  $("pMode").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.m)));
+  function tellText() {
+    const rows = planRefs.map((r) => Q.rows.find((x) => x.do_ref === r)).filter(Boolean);
+    const selaras = rows.filter((r) => r.source === "selaras").length;
+    const manual = rows.length - selaras;
+    const noDriver = planMode === "antar" && !$("pDriver").value.trim() && !$("pPlate").value.trim();
+    $("planTell").textContent = noDriver
+      ? "Tanpa driver atau truk, rencana disimpan tetapi pelanggan belum dikabari."
+      : `${selaras ? `${selaras} DO Selaras: pelanggan dikabari jadwalnya (bila "Dijadwalkan" sudah dari Kontrol DO); bila sudah pernah dikabari dan tanggalnya berubah, dikabari "jadwal berubah". ` : ""}${manual ? `${manual} DO manual: tanpa pesan.` : ""}`;
+  }
+  ["pDriver", "pPlate"].forEach((id) => $(id).addEventListener("input", tellText));
+  $("pDriver").addEventListener("change", () => {
+    const d = (Q.drivers || []).find((x) => x.name.toLowerCase() === $("pDriver").value.trim().toLowerCase());
+    if (d && d.phone_e164 && !$("pPhone").value) $("pPhone").value = local(d.phone_e164);
+  });
+  function openPlan(refs) {
+    planRefs = refs;
+    const rows = refs.map((r) => Q.rows.find((x) => x.do_ref === r)).filter(Boolean);
+    const one = rows.length === 1 ? rows[0] : null;
+    const base = one && one.status !== "unplanned" ? one : rows.find((r) => r.status === "planned") || null;
+    $("planWhat").textContent = rows.length === 1 ? `${one.no_do} · ${one.customer || "-"}` : `${rows.length} DO: ${rows.slice(0, 4).map((r) => r.no_do).join(", ")}${rows.length > 4 ? "…" : ""}`;
+    const date = $("rDate").value || TODAY;
+    $("pDateIn").min = TODAY;
+    $("pDateIn").value = base?.plan_date && base.plan_date >= TODAY ? base.plan_date : date;
+    $("pDriver").value = base?.driver_name || "";
+    $("pPhone").value = local(base?.driver_phone || "");
+    $("pPlate").value = base?.vehicle_plate || "";
+    $("pTrip").value = String(base?.trip || 1);
+    $("pEksName").value = base?.ekspedisi_name || "";
+    $("pEksContact").value = base?.ekspedisi_contact || "";
+    $("pBiaya").value = base?.biaya ? String(Math.round(Number(base.biaya))) : "";
+    $("pNote").value = base?.note || "";
+    const guess = base?.mode || (/ambil/i.test(one?.cara_kirim || "") ? "diambil" : "antar");
+    setMode(guess);
+    $("planErr").hidden = true;
+    $("planDlg").showModal();
+  }
+  $("planForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    $("planSave").disabled = true;
+    try {
+      const body = {
+        doRefs: planRefs, date: $("pDateIn").value, mode: planMode,
+        driver: planMode === "antar" ? $("pDriver").value.trim() || null : null,
+        driverPhone: planMode === "antar" ? $("pPhone").value.trim() || null : null,
+        plate: planMode === "antar" ? $("pPlate").value.trim() || null : null,
+        trip: planMode === "antar" ? Number($("pTrip").value) : 1,
+        ekspedisiName: planMode === "ekspedisi" ? $("pEksName").value.trim() || null : null,
+        ekspedisiContact: planMode === "ekspedisi" ? $("pEksContact").value.trim() || null : null,
+        biaya: $("pBiaya").value.replace(/\D/g, "") || null,
+        note: $("pNote").value.trim() || null,
+      };
+      const { results } = await post("/api/kd/plan", body);
+      const bad = results.filter((r) => !r.ok);
+      const told = results.filter((r) => r.told).length;
+      if (bad.length) {
+        $("planErr").hidden = false;
+        $("planErr").innerHTML = bad.map((r) => `${esc((Q.rows.find((x) => x.do_ref === r.doRef) || {}).no_do || r.doRef)}: ${esc(r.error)}`).join("<br>");
+        planRefs = bad.map((r) => r.doRef);
+      } else {
+        $("planDlg").close();
+      }
+      toast(`${results.length - bad.length} DO direncanakan${told ? ` · ${told} pelanggan akan dikabari` : ""}.`);
+      for (const r of results) if (r.ok) SEL.delete(r.doRef);
+      await loadRencana();
+    } catch (e) {
+      if (!authFail(e)) { $("planErr").hidden = false; $("planErr").textContent = e.message; }
+    } finally { $("planSave").disabled = false; }
+  });
+
+  async function openLog(doRef) {
+    const r = Q?.rows.find((x) => x.do_ref === doRef);
+    $("logTitle").textContent = `Riwayat ${r ? r.no_do : doRef}`;
+    $("logBody").innerHTML = `<div class="empty">Memuat…</div>`;
+    $("logDlg").showModal();
+    try {
+      const { log } = await api("/api/kd/log?doRef=" + encodeURIComponent(doRef));
+      $("logBody").innerHTML = log.length ? `<table><tr><th>Waktu</th><th>Apa</th><th>Dari</th><th>Menjadi</th><th>Oleh</th></tr>${log.map((l) => `<tr>
+        <td>${esc(new Date(l.at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</td>
+        <td>${esc(l.field)}</td><td>${esc(l.from_v ?? "-")}</td><td>${esc(l.to_v ?? "-")}</td><td>${esc(l.by_name ?? "-")}</td></tr>`).join("")}</table>`
+        : `<div class="empty">Belum ada perubahan.</div>`;
+    } catch (e) { $("logBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }
+
+  // Manual DO
+  $("rManual").addEventListener("click", () => { $("manualForm").reset(); $("manualErr").hidden = true; $("manualDlg").showModal(); });
+  $("manualForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await post("/api/kd/manual", {
+        noDo: $("mNo").value, soNo: $("mSo").value || null, customer: $("mCust").value || null, phone: $("mPhone").value || null,
+        address: $("mAddr").value || null, items: $("mItems").value || null, sheets: $("mSheets").value || null, m2: $("mM2").value.replace(",", ".") || null,
+      });
+      $("manualDlg").close(); toast("DO manual ditambahkan. Rencanakan dari daftar."); loadRencana();
+    } catch (e) { if (!authFail(e)) { $("manualErr").hidden = false; $("manualErr").textContent = e.message; } }
+  });
+
+  // Excel import
+  $("rImport").addEventListener("click", () => {
+    $("iDate").value = $("rDate").value || TODAY; $("iOut").innerHTML = ""; $("iErr").hidden = true; $("iApply").disabled = true; $("iFile").value = "";
+    $("importDlg").showModal();
+  });
+  async function sendFile(apply) {
+    const f = $("iFile").files[0];
+    if (!f) { $("iErr").hidden = false; $("iErr").textContent = "Pilih file Excel."; return null; }
+    const fd = new FormData(); fd.append("file", f);
+    return api(`/api/kd/import?date=${$("iDate").value}${apply ? "&apply=1" : ""}`, { method: "POST", body: fd });
+  }
+  $("iPreview").addEventListener("click", async () => {
+    $("iErr").hidden = true;
+    try {
+      const p = await sendFile(false);
+      if (!p) return;
+      const cols = Object.entries(p.columns).map(([k, v]) => `${k}: ${v ? esc(v) : "<i>tidak ada</i>"}`).join(" · ");
+      const LBL = { selaras: "Selaras", manual: "DO manual baru", manual_existing: "DO manual" };
+      $("iOut").innerHTML = `<p class="muted">Kolom terbaca: ${cols}</p><div class="scroll"><table><tr><th>#</th><th>DO</th><th>Cocok</th><th>Cara</th><th>Driver / ekspedisi</th><th>Plat</th><th>Rit</th><th>Masalah</th></tr>${p.rows.map((r) => `<tr>
+        <td>${r.line}</td><td>${esc(r.raw_do)}</td><td>${esc(LBL[r.match] || r.match)}</td><td>${esc(MODE_LABEL[r.mode])}</td>
+        <td>${esc(r.mode === "ekspedisi" ? r.ekspedisi : r.driver || "-")}${r.phone ? ` (${esc(local(r.phone))})` : ""}</td><td>${esc(r.plate || "-")}</td><td>${r.trip}</td>
+        <td class="${r.problem ? "late" : ""}">${esc(r.problem || "")}</td></tr>`).join("")}</table></div>`;
+      $("iApply").disabled = !p.rows.some((r) => !r.problem);
+    } catch (e) { if (!authFail(e)) { $("iErr").hidden = false; $("iErr").textContent = e.message; } }
+  });
+  $("iApply").addEventListener("click", async () => {
+    if (!confirm(`Rencanakan semua baris tanpa masalah untuk ${day($("iDate").value)}?`)) return;
+    $("iApply").disabled = true;
+    try {
+      const r = await sendFile(true);
+      if (!r) return;
+      const bad = r.results.filter((x) => !x.ok);
+      $("iOut").innerHTML = `<p><b>${r.results.length - bad.length}</b> DO direncanakan.</p>` +
+        (bad.length ? `<div class="err">${bad.map((x) => `Baris ${x.line} ${esc(x.no_do)}: ${esc(x.error)}`).join("<br>")}</div>` : "");
+      loadRencana();
+    } catch (e) { if (!authFail(e)) { $("iErr").hidden = false; $("iErr").textContent = e.message; } }
+  });
+
+  // Drivers & trucks
+  function renderLists() {
+    $("drvList").innerHTML = (Q.drivers || []).map((d) => `<div class="do"><div class="main"><b>${esc(d.name)}</b> <span class="muted">${esc(local(d.phone_e164) || "tanpa HP")}</span>${d.active ? "" : ' <span class="chip">nonaktif</span>'}</div>
+      <button class="btn ghost sm" type="button" data-drv="${esc(d.name)}" data-on="${d.active ? "0" : "1"}">${d.active ? "Nonaktifkan" : "Aktifkan"}</button></div>`).join("") || `<div class="empty">Belum ada.</div>`;
+    $("vehList").innerHTML = (Q.vehicles || []).map((v) => `<div class="do"><div class="main"><b>${esc(v.plate)}</b> <span class="muted">${v.owner === "hired" ? "sewa" : "milik sendiri"}</span>${v.active ? "" : ' <span class="chip">nonaktif</span>'}</div>
+      <button class="btn ghost sm" type="button" data-veh="${esc(v.plate)}" data-owner="${esc(v.owner)}" data-on="${v.active ? "0" : "1"}">${v.active ? "Nonaktifkan" : "Aktifkan"}</button></div>`).join("") || `<div class="empty">Belum ada.</div>`;
+    $("drvList").querySelectorAll("[data-drv]").forEach((b) => b.addEventListener("click", async () => {
+      try { const r = await post("/api/kd/drivers", { name: b.dataset.drv, active: b.dataset.on === "1" }); Q.drivers = r.drivers; setLists(Q); renderLists(); } catch (e) { toast(e.message); }
+    }));
+    $("vehList").querySelectorAll("[data-veh]").forEach((b) => b.addEventListener("click", async () => {
+      try { const r = await post("/api/kd/vehicles", { plate: b.dataset.veh, owner: b.dataset.owner, active: b.dataset.on === "1" }); Q.vehicles = r.vehicles; setLists(Q); renderLists(); } catch (e) { toast(e.message); }
+    }));
+  }
+  $("rLists").addEventListener("click", () => { renderLists(); $("listsDlg").showModal(); });
+  $("drvForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try { const r = await post("/api/kd/drivers", { name: $("drvName").value, phone: $("drvPhone").value }); Q.drivers = r.drivers; setLists(Q); $("drvForm").reset(); renderLists(); }
+    catch (e) { toast(e.message); }
+  });
+  $("vehForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try { const r = await post("/api/kd/vehicles", { plate: $("vehPlate").value, owner: $("vehOwner").value }); Q.vehicles = r.vehicles; setLists(Q); $("vehForm").reset(); renderLists(); }
+    catch (e) { toast(e.message); }
+  });
+
+  // ── Gerbang ───────────────────────────────────────────────────────────────
+  let G = null;
+  let exitTruck = null;
+  async function loadGate() {
+    G = await api("/api/kd/gate");
+    TODAY = G.today;
+    $("hdrSub").textContent = `Gerbang · ${G.guard}`;
+    const waiting = G.trucks.map((t) => ({ ...t, dos: t.dos.filter((d) => d.status === "planned") })).filter((t) => t.dos.length);
+    const outs = G.trucks.flatMap((t) => t.dos.filter((d) => d.status === "out").map((d) => ({ ...d, truck: t })));
+    const truckTitle = (t) => t.mode === "diambil" ? "Diambil pelanggan" : t.mode === "ekspedisi" ? `Ekspedisi ${t.ekspedisi || ""}` : `${t.plate || "Plat belum diisi"}${t.trip > 1 ? ` · rit ${t.trip}` : ""}`;
+    const truckWho = (t) => t.mode === "antar" ? `${t.driver || "Driver belum diisi"}${t.driverPhone ? ` · <a class="tel" href="tel:${esc(t.driverPhone)}">${esc(local(t.driverPhone))}</a>` : ""}` : "";
+    let html = `<h2>Menunggu keluar <span class="muted">(${waiting.reduce((n, t) => n + t.dos.length, 0)} DO)</span></h2>`;
+    html += waiting.length ? waiting.map((t, i) => `<div class="card truck">
+        <h3>${esc(truckTitle(t))}</h3><div class="who">${truckWho(t)}</div>
+        ${t.dos.map((d) => `<label class="tick"><input type="checkbox" data-t="${i}" value="${esc(d.plan_id)}" checked />
+          <div><div class="sj" style="font-weight:800">${esc(d.no_do)}${d.plan_date < G.today ? ` <span class="chip wait">rencana ${esc(day(d.plan_date))}</span>` : ""}</div>
+          <div class="cust" style="font-weight:600">${esc(d.customer || "-")}</div>
+          <div class="muted">${[d.sheets ? `${d.sheets} lembar` : "", d.items ? esc(d.items) : ""].filter(Boolean).join(" · ")}</div></div></label>`).join("")}
+        <div style="margin-top:10px"><button class="btn go big" type="button" data-exit="${i}">Keluar…</button></div>
+      </div>`).join("") : `<div class="card"><div class="empty">Tidak ada truk yang menunggu keluar hari ini.</div></div>`;
+    html += `<h2>Sudah keluar hari ini <span class="muted">(${outs.length})</span></h2>`;
+    const holdMs = (G.holdMinutes || 2) * 60000;
+    html += outs.length ? `<div class="card">${outs.map((d) => {
+      const canUndo = d.departure_id && d.out_at && Date.now() - new Date(d.out_at).getTime() < holdMs && !["sent", "queued", "sending"].includes(d.msg_status);
+      return `<div class="do"><div class="main"><div class="sj">${esc(d.no_do)}</div><div class="cust">${esc(d.customer || "-")}</div>
+        <div class="meta">${esc(truckTitle(d.truck))} · keluar ${esc(hm(d.out_at))}${d.out_by ? ` · ${esc(d.out_by)}` : ""}</div></div>
+        ${canUndo ? `<button class="btn danger sm" type="button" data-undo="${esc(d.departure_id)}">Batalkan</button>` : `<span class="chip ok">Keluar</span>`}</div>`;
+    }).join("")}</div>` : `<div class="card"><div class="empty">Belum ada.</div></div>`;
+    $("gList").innerHTML = html;
+    $("gList").querySelectorAll("[data-exit]").forEach((b) => b.addEventListener("click", () => {
+      const t = waiting[Number(b.dataset.exit)];
+      const ids = [...$("gList").querySelectorAll(`input[data-t="${b.dataset.exit}"]:checked`)].map((c) => c.value);
+      if (!ids.length) return toast("Centang DO yang ikut truk ini.");
+      exitTruck = { t, ids };
+      $("exitWhat").textContent = `${truckTitle(t)} · ${ids.length} DO`;
+      $("ePlate").value = t.plate || ""; $("eDriver").value = t.driver || "";
+      $("ePlate").closest(".grid").hidden = t.mode !== "antar";
+      $("eSure").checked = false; $("exitGo").disabled = true; $("exitErr").hidden = true;
+      $("exitDlg").showModal();
+    }));
+    $("gList").querySelectorAll("[data-undo]").forEach((b) => b.addEventListener("click", async () => {
+      if (!confirm("Batalkan tanda keluar ini? Pelanggan tidak jadi dikabari.")) return;
+      try { await post("/api/kd/gate/undo/" + b.dataset.undo, {}); toast("Dibatalkan."); loadGate(); } catch (e) { if (!authFail(e)) toast(e.message); }
+    }));
+  }
+  $("eSure").addEventListener("change", () => { $("exitGo").disabled = !$("eSure").checked; });
+  $("exitForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!$("eSure").checked || !exitTruck) return;
+    $("exitGo").disabled = true;
+    try {
+      const t = exitTruck.t;
+      const body = { planIds: exitTruck.ids };
+      if (t.mode === "antar") {
+        if ($("ePlate").value.trim() !== (t.plate || "")) body.plate = $("ePlate").value.trim();
+        if ($("eDriver").value.trim() !== (t.driver || "")) body.driver = $("eDriver").value.trim();
+      }
+      const r = await post("/api/kd/gate/exit", body);
+      $("exitDlg").close();
+      const n = r.results.filter((x) => x.notify).length;
+      toast(`${r.results.length} DO keluar${n ? ` · ${n} pelanggan dikabari beberapa menit lagi` : ""}.`);
+      loadGate();
+    } catch (e) {
+      if (!authFail(e)) { $("exitErr").hidden = false; $("exitErr").textContent = e.message; $("exitGo").disabled = false; }
+    }
+  });
+
+  // ── Dashboard ─────────────────────────────────────────────────────────────
+  let D = null;
+  let dTab = "queue";
+  async function loadDash() {
+    const date = $("dDate").value;
+    D = await api("/api/kd/queue" + (date ? "?date=" + date : ""));
+    TODAY = D.today; MODE = D.mode;
+    if (!$("dDate").value) $("dDate").value = D.date;
+    if (dTab === "guards") D.guards = (await api("/api/kd/guards")).guards;
+    renderDash();
+  }
+  function hoActs(r) {
+    if (r.status === "out" || r.status === "cancelled") return "";
+    return `<div class="acts">
+      <button class="btn ghost sm" type="button" data-tunda="${esc(r.do_ref)}">Tunda</button>
+      ${r.plan_id && !(r.status === "planned" && r.plan_date === TODAY) ? `<button class="btn ghost sm" type="button" data-now="${esc(r.do_ref)}">Kirim hari ini</button>` : ""}
+      <button class="btn danger sm" type="button" data-batal="${esc(r.do_ref)}">Batalkan</button>
+      ${r.plan_id ? `<button class="btn ghost sm" type="button" data-log="${esc(r.do_ref)}">Riwayat</button>` : ""}
+    </div>`;
+  }
+  function renderDash() {
+    const date = $("dDate").value;
+    const rows = D.rows;
+    const planned = rows.filter((r) => (r.status === "planned" || r.status === "out") && r.plan_date === date);
+    const out = rows.filter((r) => r.status === "out" && r.plan_date === date);
+    const queue = rows.filter((r) => r.status === "unplanned").sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0));
+    const delayed = rows.filter((r) => r.status === "delayed");
+    $("dKpi").innerHTML = `
+      <div><div class="k">Rencana ${esc(day(date))}</div><div class="v">${planned.length}</div></div>
+      <div><div class="k">Sudah keluar</div><div class="v">${out.length}</div></div>
+      <div><div class="k">Belum keluar</div><div class="v">${planned.length - out.length}</div></div>
+      <div><div class="k">Antrean belum direncanakan</div><div class="v">${queue.length}</div></div>
+      <div><div class="k">Ditunda</div><div class="v">${delayed.length}</div></div>`;
+    const list = (title, l, acts) => !l.length ? "" : `<h2>${title} <span class="muted">(${l.length})</span></h2><div class="card">${l.map((r) => `<div class="do">${doBlock(r, acts ? hoActs(r) : "")}</div>`).join("")}</div>`;
+    let html = "";
+    if (dTab === "queue") {
+      html = list("Belum direncanakan (terlama dulu)", queue, true) + list("Ditunda", delayed, true) +
+        list(`Direncanakan ${esc(day(date))}, belum keluar`, planned.filter((r) => r.status === "planned"), true);
+      html ||= `<div class="card"><div class="empty">Antrean kosong.</div></div>`;
+    } else if (dTab === "driver") {
+      const groups = new Map();
+      for (const r of planned) {
+        const k = r.mode === "antar" ? `${r.driver_name || "Driver belum ada"} · ${r.vehicle_plate || "plat belum ada"}${r.trip > 1 ? ` · rit ${r.trip}` : ""}`
+          : r.mode === "ekspedisi" ? `Ekspedisi ${r.ekspedisi_name || ""}` : "Diambil pelanggan";
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(r);
+      }
+      html = [...groups.entries()].sort().map(([k, l]) => {
+        const sheets = l.reduce((n, r) => n + (r.sheets || 0), 0);
+        const m2 = l.reduce((n, r) => n + (Number(r.m2) || 0), 0);
+        const biaya = l.reduce((n, r) => n + (Number(r.biaya) || 0), 0);
+        return `<h2>${esc(k)} <span class="muted">(${l.length} DO · ${sheets} lembar · ${m2.toLocaleString("id-ID", { maximumFractionDigits: 1 })} m²${biaya ? ` · Rp ${biaya.toLocaleString("id-ID")}` : ""} · keluar ${l.filter((r) => r.status === "out").length}/${l.length})</span></h2>
+          <div class="card">${l.map((r) => `<div class="do">${doBlock(r, hoActs(r))}</div>`).join("")}</div>`;
+      }).join("") || `<div class="card"><div class="empty">Belum ada rencana untuk ${esc(day(date))}.</div></div>`;
+    } else if (dTab === "day") {
+      html = list(`Keluar ${esc(day(date))}`, out, false) + list(`Direncanakan ${esc(day(date))}, belum keluar`, planned.filter((r) => r.status === "planned"), true);
+      html ||= `<div class="card"><div class="empty">Tidak ada catatan untuk ${esc(day(date))}.</div></div>`;
+    } else {
+      html = `<h2>Satpam</h2><div class="card">
+        <form class="bar" id="gdForm"><div class="grow"><label for="gdName">Nama</label><input id="gdName" required maxlength="60" /></div>
+          <div class="grow"><label for="gdPin">PIN (4–8 angka, unik per satpam)</label><input id="gdPin" type="password" inputmode="numeric" maxlength="8" required /></div>
+          <button class="btn sm" type="submit">Tambah</button></form>
+        ${(D.guards || []).map((g) => `<div class="do"><div class="main"><b>${esc(g.name)}</b>${g.active ? "" : ' <span class="chip">nonaktif</span>'}</div>
+          <button class="btn ghost sm" type="button" data-gpin="${esc(g.id)}" data-gname="${esc(g.name)}">Ganti PIN</button>
+          <button class="btn ghost sm" type="button" data-gact="${esc(g.id)}" data-gname="${esc(g.name)}" data-on="${g.active ? "0" : "1"}">${g.active ? "Nonaktifkan" : "Aktifkan"}</button></div>`).join("") || `<div class="empty">Belum ada satpam.</div>`}
+        <p class="muted">Setiap satpam memakai PIN sendiri di halaman Gerbang; PIN menandai siapa yang menekan Keluar.</p></div>`;
+    }
+    $("dBody").innerHTML = html;
+    wireHo($("dBody"));
+    const gf = $("gdForm");
+    if (gf) {
+      gf.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try { const r = await post("/api/kd/guards", { name: $("gdName").value, pin: $("gdPin").value }); D.guards = r.guards; toast("Satpam ditambahkan."); renderDash(); }
+        catch (e) { if (!authFail(e)) toast(e.message); }
+      });
+      $("dBody").querySelectorAll("[data-gpin]").forEach((b) => b.addEventListener("click", async () => {
+        const pin = prompt(`PIN baru untuk ${b.dataset.gname} (4–8 angka):`);
+        if (!pin) return;
+        try { const r = await post("/api/kd/guards", { id: b.dataset.gpin, name: b.dataset.gname, pin }); D.guards = r.guards; toast("PIN diganti."); }
+        catch (e) { if (!authFail(e)) toast(e.message); }
+      }));
+      $("dBody").querySelectorAll("[data-gact]").forEach((b) => b.addEventListener("click", async () => {
+        try { const r = await post("/api/kd/guards", { id: b.dataset.gact, name: b.dataset.gname, active: b.dataset.on === "1" }); D.guards = r.guards; renderDash(); }
+        catch (e) { if (!authFail(e)) toast(e.message); }
+      }));
+    }
+  }
+  let tundaRef = null;
+  function wireHo(root) {
+    const rowOf = (ref) => (D || Q).rows.find((x) => x.do_ref === ref);
+    root.querySelectorAll("[data-tunda]").forEach((b) => b.addEventListener("click", () => {
+      tundaRef = b.dataset.tunda;
+      const r = rowOf(tundaRef);
+      $("tundaWhat").textContent = `${r.no_do} · ${r.customer || "-"}${r.plan_date ? ` · rencana ${day(r.plan_date)}` : ""}`;
+      $("tDate").min = addDays(TODAY, 1); $("tDate").value = addDays(r.plan_date && r.plan_date >= TODAY ? r.plan_date : TODAY, 1);
+      $("tUnknown").checked = false; $("tDate").disabled = false; $("tundaErr").hidden = true;
+      $("tundaTell").textContent = r.source === "manual" ? "DO manual: tanpa pesan ke pelanggan." : "Pelanggan yang sudah dikabari jadwalnya menerima \"jadwal berubah\".";
+      $("tundaDlg").showModal();
+    }));
+    root.querySelectorAll("[data-now]").forEach((b) => b.addEventListener("click", async () => {
+      const r = rowOf(b.dataset.now);
+      if (!confirm(`Kirim ${r.no_do} hari ini dengan driver/truk yang sama?`)) return;
+      try { const x = await post("/api/kd/kirim-sekarang", { doRef: r.do_ref }); toast(x.told ? "Dijadwalkan hari ini; pelanggan dikabari." : "Dijadwalkan hari ini."); open(); }
+      catch (e) { if (!authFail(e)) toast(e.message); }
+    }));
+    root.querySelectorAll("[data-batal]").forEach((b) => b.addEventListener("click", async () => {
+      const r = rowOf(b.dataset.batal);
+      const reason = prompt(`Batalkan rencana ${r.no_do}? Tulis alasannya (pelanggan tidak dikabari):`);
+      if (reason === null) return;
+      try { await post("/api/kd/batal", { doRef: r.do_ref, reason: reason || null }); toast("Rencana dibatalkan."); open(); }
+      catch (e) { if (!authFail(e)) toast(e.message); }
+    }));
+    root.querySelectorAll("[data-log]").forEach((b) => b.addEventListener("click", () => { if (!Q) Q = D; openLog(b.dataset.log); }));
+  }
+  $("tUnknown").addEventListener("change", () => { $("tDate").disabled = $("tUnknown").checked; });
+  $("tundaForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await post("/api/kd/tunda", { doRef: tundaRef, date: $("tUnknown").checked ? null : $("tDate").value });
+      $("tundaDlg").close(); toast(r.told ? "Ditunda; pelanggan dikabari jadwal barunya." : "Ditunda."); open();
+    } catch (e) { if (!authFail(e)) { $("tundaErr").hidden = false; $("tundaErr").textContent = e.message; } }
+  });
+  $("dDate").addEventListener("change", () => loadDash().catch((e) => authFail(e) || toast(e.message)));
+  $("dReload").addEventListener("click", () => open());
+  $("dTab").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    dTab = b.dataset.t; $("dTab").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    loadDash().catch((e) => authFail(e) || toast(e.message));
+  }));
+
+  // ── DO Harian (sales) ─────────────────────────────────────────────────────
+  let S = null;
+  async function loadSales() {
+    const date = $("sDate").value;
+    S = await api("/api/kd/queue" + (date ? "?date=" + date : ""));
+    if (!$("sDate").value) $("sDate").value = S.date;
+    const reps = [...new Set(S.rows.map((r) => r.sales).filter(Boolean))].sort();
+    const cur = $("sRep").value || ls.get("kd.rep");
+    $("sRep").innerHTML = '<option value="">Semua sales</option>' + reps.map((r) => `<option>${esc(r)}</option>`).join("");
+    $("sRep").value = reps.includes(cur) ? cur : "";
+    renderSales();
+  }
+  function renderSales() {
+    const date = $("sDate").value;
+    const rep = $("sRep").value;
+    const q = $("sSearch").value.trim().toLowerCase();
+    const rows = S.rows.filter((r) => (!rep || r.sales === rep) && match(r, q));
+    const today = rows.filter((r) => (r.status === "planned" || r.status === "out") && r.plan_date === date);
+    const waiting = rows.filter((r) => r.status === "unplanned" || r.status === "delayed");
+    const later = rows.filter((r) => r.status === "planned" && r.plan_date > date);
+    $("sKpi").innerHTML = `
+      <div><div class="k">Rencana ${esc(day(date))}</div><div class="v">${today.length}</div></div>
+      <div><div class="k">Sudah keluar</div><div class="v">${today.filter((r) => r.status === "out").length}</div></div>
+      <div><div class="k">Driver berubah</div><div class="v">${rows.filter((r) => r.driver_change).length}</div></div>
+      <div><div class="k">Belum direncanakan</div><div class="v">${waiting.length}</div></div>`;
+    const call = (r) => r.driver_phone ? `<div class="acts"><a class="btn ghost sm tel" href="tel:${esc(r.driver_phone)}">Telepon ${esc(r.driver_name || "driver")} · ${esc(local(r.driver_phone))}</a></div>`
+      : r.mode === "antar" && r.status === "planned" ? `<div class="meta">Kontak driver belum tersedia</div>` : "";
+    const list = (title, l) => !l.length ? "" : `<h2>${title} <span class="muted">(${l.length})</span></h2><div class="card">${l.map((r) => `<div class="do">${doBlock(r, call(r))}</div>`).join("")}</div>`;
+    $("sList").innerHTML = (list(`DO ${esc(day(date))}`, today) + list("Direncanakan berikutnya", later) + list("Belum direncanakan", waiting))
+      || `<div class="card"><div class="empty">Tidak ada DO.</div></div>`;
+  }
+  $("sDate").addEventListener("change", () => loadSales().catch((e) => authFail(e) || toast(e.message)));
+  $("sRep").addEventListener("change", () => { ls.set("kd.rep", $("sRep").value); renderSales(); });
+  $("sSearch").addEventListener("input", () => S && renderSales());
+
+  // ── SPB (accounting) ──────────────────────────────────────────────────────
+  let P = null;
+  async function loadSpb() { P = await api("/api/kd/spb"); renderSpb(); }
+  function renderSpb() {
+    const q = $("pSearch").value.trim().toLowerCase();
+    const f = (l) => l.filter((r) => !q || [r.no_do, r.so_no, r.customer, r.driver_name].some((x) => x && x.toLowerCase().includes(q)));
+    $("pKpi").innerHTML = `
+      <div><div class="k">SPB belum kembali</div><div class="v">${P.counts.out}</div></div>
+      <div><div class="k">Diterima hari ini</div><div class="v">${P.counts.receivedToday}</div></div>
+      <div><div class="k">Diterima (total)</div><div class="v">${P.counts.received}</div></div>`;
+    const row = (r, recv) => `<div class="do"><div class="main"><div class="sj">${esc(r.no_do)}${r.so_no ? ` <span class="muted">· ${esc(r.so_no)}</span>` : ""}</div>
+      <div class="cust">${esc(r.customer || "-")}</div>
+      <div class="meta">${[r.mode ? MODE_LABEL[r.mode] : "", r.driver_name, `keluar ${esc(new Date(r.expected_since).toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short" }))}`,
+        recv ? `diterima ${esc(hm(r.received_at))} · ${esc(r.received_by || "")}` : r.days_out > 2 ? `<span class="late">${r.days_out} hari</span>` : `${r.days_out} hari`].filter(Boolean).join(" · ")}</div></div>
+      <button class="btn ${recv ? "ghost" : "go"} sm" type="button" data-spb="${esc(r.do_ref)}" data-recv="${recv ? "0" : "1"}">${recv ? "Batalkan" : "Diterima"}</button></div>`;
+    const out = f(P.outstanding).sort((a, b) => b.days_out - a.days_out);
+    $("pList").innerHTML = `<h2>Belum kembali (terlama dulu) <span class="muted">(${out.length})</span></h2>` +
+      (out.length ? `<div class="card">${out.map((r) => row(r, false)).join("")}</div>` : `<div class="card"><div class="empty">Semua SPB sudah kembali.</div></div>`) +
+      (P.receivedToday.length ? `<h2>Diterima hari ini</h2><div class="card">${f(P.receivedToday).map((r) => row(r, true)).join("")}</div>` : "");
+    $("pList").querySelectorAll("[data-spb]").forEach((b) => b.addEventListener("click", async () => {
+      try { await post("/api/kd/spb", { doRef: b.dataset.spb, received: b.dataset.recv === "1" }); loadSpb(); }
+      catch (e) { if (!authFail(e)) toast(e.message); }
+    }));
+  }
+  $("pSearch").addEventListener("input", () => P && renderSpb());
+
+  route();
+})();
+</script>
+</body>
+</html>

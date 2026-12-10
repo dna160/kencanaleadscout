@@ -18,6 +18,7 @@ export const EVENT_MILESTONE: Record<string, Milestone> = {
   // not messaged at all (PRD §21.1, §21.2).
   "so.confirmed": "so_received",
   "do.created": "delivery_scheduled",
+  "do.planned": "delivery_scheduled", // PRD §23 D12
   "do.rescheduled": "delivery_changed",
   "do.departed": "delivery_departed",
 };
