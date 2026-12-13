@@ -18,7 +18,7 @@ import { insertEvents } from "../events/store.js";
 import { DispatchError } from "../notify/dispatch.js";
 import { normalizePlate } from "../notify/factory.js";
 import { wibDate } from "../notify/rules.js";
-import { ensureDriver, ensureVehicle, isManualRef, type PlanMode } from "./plan.js";
+import { ensureDriver, ensureVehicle, isManualRef, SHEET_M2, type DriverKind, type PlanMode } from "./plan.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -118,11 +118,14 @@ export interface GateDo {
   mode: PlanMode;
   driver_name: string | null;
   driver_phone: string | null;
+  driver_kind: DriverKind | null;
   vehicle_plate: string | null;
   trip: number;
   ekspedisi_name: string | null;
   sheets: number;
   items: string | null;
+  priority: boolean;
+  resend_n: number;
   status: "planned" | "out";
   out_at: Date | null;
   out_by: string | null;
@@ -135,6 +138,8 @@ export interface Truck {
   mode: PlanMode;
   driver: string | null;
   driverPhone: string | null;
+  /** D17: "app" = an app courier; the guard types the plate. */
+  driverKind: DriverKind | null;
   plate: string | null;
   trip: number;
   ekspedisi: string | null;
@@ -146,10 +151,11 @@ export async function gateList(db: AnySql, today: string): Promise<Truck[]> {
   const rows = await db<GateDo[]>`
     select p.id::text as plan_id, p.do_ref, p.no_do, p.so_no,
            coalesce(m.customer, h.customer_name_text) as customer, coalesce(m.address, h.alamat_kirim) as address,
-           to_char(p.plan_date, 'YYYY-MM-DD') as plan_date, p.mode, p.driver_name, p.driver_phone, p.vehicle_plate, p.trip,
-           p.ekspedisi_name, coalesce(m.sheets, ln.sheets, 0)::float8 as sheets, coalesce(m.items, ln.items) as items,
-           p.status, p.out_at, p.out_by, p.departure_id::text, msg.status as msg_status
+           to_char(p.plan_date, 'YYYY-MM-DD') as plan_date, p.mode, p.driver_name, p.driver_phone, dr.kind as driver_kind,
+           p.vehicle_plate, p.trip, p.ekspedisi_name, coalesce(m.sheets, ln.sheets, 0)::float8 as sheets, coalesce(m.items, ln.items) as items,
+           p.priority, p.resend_n, p.status, p.out_at, p.out_by, p.departure_id::text, msg.status as msg_status
       from kd_plan p
+      left join kd_drivers dr on dr.id = p.driver_id
       left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
       left join lateral (
         select customer_name_text, alamat_kirim from erp_so_header
@@ -163,7 +169,7 @@ export async function gateList(db: AnySql, today: string): Promise<Truck[]> {
          where x.id = p.departure_id order by l.id desc limit 1) msg on true
      where (p.status = 'planned' and p.plan_date <= ${today}::date)
         or (p.status = 'out' and (p.out_at at time zone 'Asia/Jakarta')::date = ${today}::date)
-     order by p.mode, p.driver_name nulls last, p.vehicle_plate nulls last, p.trip, p.no_do`;
+     order by p.mode, p.driver_name nulls first, p.vehicle_plate nulls last, p.trip, p.priority desc, p.plan_date, p.no_do`;
   const trucks = new Map<string, Truck>();
   for (const r of rows) {
     const key =
@@ -174,7 +180,10 @@ export async function gateList(db: AnySql, today: string): Promise<Truck[]> {
           : `antar:${(r.driver_name ?? "").toLowerCase()}|${r.vehicle_plate ?? ""}|${r.trip}`;
     let t = trucks.get(key);
     if (!t) {
-      t = { key, mode: r.mode, driver: r.driver_name, driverPhone: r.driver_phone, plate: r.vehicle_plate, trip: r.trip, ekspedisi: r.ekspedisi_name, dos: [] };
+      t = {
+        key, mode: r.mode, driver: r.driver_name, driverPhone: r.driver_phone, driverKind: r.driver_kind,
+        plate: r.vehicle_plate, trip: r.trip, ekspedisi: r.ekspedisi_name, dos: [],
+      };
       trucks.set(key, t);
     }
     t.dos.push(r);
@@ -190,6 +199,8 @@ export interface ExitInput {
   /** Corrections at the gate; applied to every DO let out with this press. */
   plate?: string | null;
   driver?: string | null;
+  /** Why the plate or driver differs from the plan (the change feed). */
+  reason?: string | null;
   now: Date;
 }
 
@@ -213,16 +224,20 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
   const fixDriver = input.driver?.trim().replace(/\s+/g, " ").slice(0, 60) || null;
   const today = wibDate(input.now);
   const by = input.guard.name;
+  const reason = input.reason?.trim().slice(0, 200) || null;
 
   return db.begin(async (tx: AnySql) => {
     const out: ExitResult[] = [];
+    // §23.7 do_trips: one row per truck let out with this press.
+    const trips = new Map<string, string>();
     for (const id of ids) {
       const [p] = await tx<{
         id: string; do_ref: string; source: string; no_do: string; so_no: string | null; plan_date: string | null; mode: PlanMode;
-        driver_name: string | null; vehicle_plate: string | null; ekspedisi_name: string | null; ekspedisi_contact: string | null; status: string;
+        driver_id: string | null; driver_name: string | null; vehicle_plate: string | null; ekspedisi_name: string | null;
+        ekspedisi_contact: string | null; status: string; trip: number;
       }[]>`
         select id::text, do_ref, source, no_do, so_no, to_char(plan_date, 'YYYY-MM-DD') as plan_date, mode,
-               driver_name, vehicle_plate, ekspedisi_name, ekspedisi_contact, status
+               driver_id::text, driver_name, vehicle_plate, ekspedisi_name, ekspedisi_contact, status, trip
           from kd_plan where id = ${id} for update`;
       if (!p) throw new DispatchError("Rencana tidak ditemukan.", 404);
       if (p.status === "out") throw new DispatchError(`${p.no_do} sudah keluar.`, 409);
@@ -234,30 +249,57 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
           select (deleted_at is null and lower(coalesce(cancel_order, '')) <> 'yes') as live from erp_do_header where id = ${p.do_ref}`;
         if (!d?.live) throw new DispatchError(`${p.no_do} sudah dibatalkan di Selaras. Jangan dimuat.`, 409);
       }
-      const [already] = await tx`select id from notify_departures where do_id = ${p.do_ref} and undone_at is null`;
+      const [already] = await tx`select id from notify_departures where do_id = ${p.do_ref} and undone_at is null and returned_at is null`;
       if (already) throw new DispatchError(`${p.no_do} sudah tercatat keluar.`, 409);
 
       // Corrections at the gate are plan changes, logged like any other.
       const plate = p.mode === "diambil" ? (fixPlate ?? null) : (fixPlate ?? p.vehicle_plate);
       let driver = p.mode === "antar" ? (fixDriver ?? p.driver_name) : null;
+      let driverId = p.mode === "antar" ? p.driver_id : null;
       if (p.mode === "antar" && !plate) throw new DispatchError(`${p.no_do}: no. polisi truk wajib diisi.`);
       if (p.mode === "antar" && fixDriver && fixDriver !== p.driver_name) {
         const d = await ensureDriver(tx, fixDriver, null);
         driver = d.name;
-        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
-                 values (${p.id}, ${p.do_ref}, 'driver', ${p.driver_name}, ${d.name}, ${`${by} (gerbang)`})`;
+        driverId = d.id;
+        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason)
+                 values (${p.id}, ${p.do_ref}, 'driver', ${p.driver_name}, ${d.name}, ${`${by} (gerbang)`}, ${reason})`;
         await tx`update kd_plan set driver_id = ${d.id}, driver_name = ${d.name}, driver_phone = ${d.phone} where id = ${p.id}`;
       }
       if (p.mode !== "diambil" && plate && plate !== p.vehicle_plate) {
         await ensureVehicle(tx, plate);
-        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
-                 values (${p.id}, ${p.do_ref}, 'plat', ${p.vehicle_plate}, ${plate}, ${`${by} (gerbang)`})`;
+        // An app courier's plate (D17) is typed here for the first time: not a correction.
+        const typedFirst = p.vehicle_plate === null;
+        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason)
+                 values (${p.id}, ${p.do_ref}, 'plat', ${p.vehicle_plate}, ${plate}, ${`${by} (gerbang)`}, ${typedFirst ? null : reason})`;
         await tx`update kd_plan set vehicle_plate = ${plate} where id = ${p.id}`;
       }
 
+      // The trip this DO leaves on (one per truck per press).
+      const tripKey = `${p.mode}|${(driver ?? "").toLowerCase()}|${plate ?? ""}|${p.mode === "antar" ? p.trip : 1}|${(p.ekspedisi_name ?? "").toLowerCase()}`;
+      let tripId = trips.get(tripKey);
+      if (!tripId) {
+        const [t] = await tx<{ id: string }[]>`
+          insert into kd_trips (out_at, out_date, mode, driver_id, driver, plate, trip, ekspedisi, guard_id, guard_name)
+          values (${input.now}, ${today}, ${p.mode}, ${driverId}, ${driver}, ${plate}, ${p.mode === "antar" ? p.trip : 1},
+                  ${p.ekspedisi_name}, ${input.guard.id}, ${by})
+          returning id::text`;
+        tripId = t!.id;
+        trips.set(tripKey, t!.id);
+      }
+      const [q] = await tx<{ sheets: number; m2: number }[]>`
+        select coalesce(sum(l.qty_delivered), 0)::float8 as sheets,
+               coalesce(sum(l.qty_delivered * case when coalesce(sl.th_panel, 0) > 0 then ${SHEET_M2}::numeric else 0 end), 0)::float8 as m2
+          from erp_do_line l left join erp_so_line sl on sl.id = l.so_item_no
+         where l.sj_id = ${p.do_ref} and l.deleted_at is null`;
+      const [mq] = p.source === "manual"
+        ? await tx<{ sheets: number; m2: number }[]>`
+            select coalesce(sheets, 0)::float8 as sheets, coalesce(m2, 0)::float8 as m2 from kd_manual_do where id = ${p.do_ref.slice(2)}`
+        : [q];
+      await tx`update kd_trips set n_do = n_do + 1, sheets = sheets + ${mq?.sheets ?? 0}, m2 = m2 + ${mq?.m2 ?? 0} where id = ${tripId}`;
+
       const [dep] = await tx<{ id: string }[]>`
-        insert into notify_departures (do_id, so_no, no_sj, plate, driver, by_name, departed_at, guard_id, plan_id, mode)
-        values (${p.do_ref}, ${p.so_no}, ${p.no_do}, ${plate}, ${driver}, ${by}, ${input.now}, ${input.guard.id}, ${p.id}, ${p.mode})
+        insert into notify_departures (do_id, so_no, no_sj, plate, driver, by_name, departed_at, guard_id, plan_id, mode, trip_id)
+        values (${p.do_ref}, ${p.so_no}, ${p.no_do}, ${plate}, ${driver}, ${by}, ${input.now}, ${input.guard.id}, ${p.id}, ${p.mode}, ${tripId})
         returning id::text`;
       await tx`update kd_plan set status = 'out', out_at = ${input.now}, out_by = ${by}, departure_id = ${dep!.id},
                       updated_by = ${by}, updated_at = now() where id = ${p.id}`;
@@ -265,7 +307,8 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
                values (${p.id}, ${p.do_ref}, 'status', 'planned', 'out', ${by})`;
       await tx`
         insert into kd_spb (do_ref, plan_id, no_do, so_no, expected_since) values (${p.do_ref}, ${p.id}, ${p.no_do}, ${p.so_no}, ${input.now})
-        on conflict (do_ref) do update set plan_id = excluded.plan_id, expected_since = excluded.expected_since, received_at = null, received_by = null`;
+        on conflict (do_ref) do update set plan_id = excluded.plan_id, expected_since = excluded.expected_since, received_at = null,
+               received_by = null, receiver_name = null, sent_from_factory_at = null, sent_by = null`;
 
       let eventId: string | null = null;
       if (p.source === "selaras") {
@@ -317,8 +360,8 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
 /** Undo a gate exit while its "sedang dikirim" has not started going out (the 2-minute hold). */
 export async function gateUndo(db: AnySql, departureId: string, by: string): Promise<void> {
   await db.begin(async (tx: AnySql) => {
-    const [dep] = await tx<{ id: string; do_id: string; event_id: string | null; plan_id: string | null; undone: boolean }[]>`
-      select id::text, do_id, event_id::text, plan_id::text, undone_at is not null as undone
+    const [dep] = await tx<{ id: string; do_id: string; event_id: string | null; plan_id: string | null; trip_id: string | null; undone: boolean }[]>`
+      select id::text, do_id, event_id::text, plan_id::text, trip_id::text, undone_at is not null as undone
         from notify_departures where id = ${departureId} for update`;
     if (!dep || dep.undone) throw new DispatchError("Tanda keluar ini sudah dibatalkan.", 409);
     if (dep.event_id) {
@@ -334,6 +377,11 @@ export async function gateUndo(db: AnySql, departureId: string, by: string): Pro
     if (spb?.received) throw new DispatchError("SPB-nya sudah diterima Finance; tidak bisa dibatalkan.", 409);
     await tx`update notify_departures set undone_at = now(), undone_by = ${by} where id = ${dep.id}`;
     await tx`delete from kd_spb where do_ref = ${dep.do_id}`;
+    if (dep.trip_id) {
+      await tx`update kd_trips set n_do = greatest(n_do - 1, 0) where id = ${dep.trip_id}`;
+      await tx`update kd_trips t set undone_at = now(), sheets = 0, m2 = 0 where t.id = ${dep.trip_id}
+                 and not exists (select 1 from notify_departures x where x.trip_id = t.id and x.undone_at is null)`;
+    }
     if (dep.plan_id) {
       await tx`update kd_plan set status = 'planned', out_at = null, out_by = null, departure_id = null,
                       updated_by = ${by}, updated_at = now() where id = ${dep.plan_id}`;
@@ -355,17 +403,28 @@ export interface SpbRow {
   so_no: string | null;
   customer: string | null;
   expected_since: Date;
+  sent_from_factory_at: Date | null;
+  sent_by: string | null;
   received_at: Date | null;
   received_by: string | null;
+  receiver_name: string | null;
   driver_name: string | null;
   mode: string | null;
   days_out: number;
 }
 
-export async function spbList(db: AnySql, today: string): Promise<{ outstanding: SpbRow[]; receivedToday: SpbRow[]; counts: { out: number; received: number; receivedToday: number } }> {
+/**
+ * §23.5.5: every DO let out expects its SPB back. Outstanding SPBs split into
+ * "sudah dikirim pabrik" (the admin handed the paper to the office; listed
+ * first, oldest first) and "belum dikirim pabrik".
+ */
+export async function spbList(
+  db: AnySql,
+  today: string,
+): Promise<{ outstanding: SpbRow[]; receivedToday: SpbRow[]; counts: { total: number; out: number; sent: number; notSent: number; received: number; receivedToday: number } }> {
   const rows = await db<SpbRow[]>`
     select s.do_ref, s.no_do, s.so_no, coalesce(m.customer, h.customer_name_text) as customer,
-           s.expected_since, s.received_at, s.received_by, p.driver_name, p.mode,
+           s.expected_since, s.sent_from_factory_at, s.sent_by, s.received_at, s.received_by, s.receiver_name, p.driver_name, p.mode,
            (${today}::date - (s.expected_since at time zone 'Asia/Jakarta')::date) as days_out
       from kd_spb s
       left join kd_plan p on p.id = s.plan_id
@@ -373,17 +432,66 @@ export async function spbList(db: AnySql, today: string): Promise<{ outstanding:
       left join lateral (
         select customer_name_text from erp_so_header where po_no = s.so_no order by erp_updated_at desc nulls last limit 1) h on true
      where s.received_at is null or (s.received_at at time zone 'Asia/Jakarta')::date = ${today}::date
-     order by s.received_at nulls first, s.expected_since`;
-  const [c] = await db<{ out: number; received: number }[]>`
-    select count(*)::int as out, count(received_at)::int as received from kd_spb`;
+     order by s.received_at nulls first, (s.sent_from_factory_at is null), s.expected_since`;
+  const [c] = await db<{ total: number; received: number; sent: number }[]>`
+    select count(*)::int as total, count(received_at)::int as received,
+           count(*) filter (where received_at is null and sent_from_factory_at is not null)::int as sent from kd_spb`;
   const outstanding = rows.filter((r: SpbRow) => !r.received_at);
   const receivedToday = rows.filter((r: SpbRow) => r.received_at);
-  return { outstanding, receivedToday, counts: { out: c?.out ?? 0, received: c?.received ?? 0, receivedToday: receivedToday.length } };
+  const total = c?.total ?? 0;
+  const out = total - (c?.received ?? 0);
+  return {
+    outstanding,
+    receivedToday,
+    counts: { total, out, sent: c?.sent ?? 0, notSent: out - (c?.sent ?? 0), received: c?.received ?? 0, receivedToday: receivedToday.length },
+  };
 }
 
-export async function spbReceive(db: AnySql, doRef: string, received: boolean, by: string): Promise<void> {
+/** Finance ticks an SPB received (optionally with who received the paper), or un-ticks it. */
+export async function spbReceive(db: AnySql, doRef: string, received: boolean, by: string, receiverName: string | null = null): Promise<void> {
+  const name = receiverName?.trim().slice(0, 60) || null;
   const r = await db`
-    update kd_spb set received_at = case when ${received} then now() end, received_by = ${received ? by : null}
+    update kd_spb set received_at = case when ${received} then now() end, received_by = ${received ? by : null},
+           receiver_name = ${received ? name : null}
      where do_ref = ${doRef} returning id`;
   if (!r.length) throw new DispatchError("SPB tidak ditemukan.", 404);
+}
+
+/** The admin presses "SPB dikirim pabrik" when the paper SPBs leave the factory for the office. */
+export async function spbSent(db: AnySql, doRefs: string[], sent: boolean, by: string): Promise<number> {
+  if (!doRefs.length) throw new DispatchError("Pilih SPB.");
+  const r = await db`
+    update kd_spb set sent_from_factory_at = case when ${sent} then coalesce(sent_from_factory_at, now()) end,
+           sent_by = case when ${sent} then coalesce(sent_by, ${by}) end
+     where do_ref = any(${doRefs}) and received_at is null returning id`;
+  return r.length;
+}
+
+// ── Gate activity ────────────────────────────────────────────────────────────
+
+export interface TripRow {
+  id: string;
+  out_at: Date;
+  out_date: string;
+  mode: string;
+  driver: string | null;
+  plate: string | null;
+  trip: number;
+  ekspedisi: string | null;
+  guard_name: string | null;
+  n_do: number;
+  sheets: number;
+  m2: number;
+  dos: string | null;
+}
+
+/** "Aktivitas pintu keluar": every truck let out on a day, with its DOs. */
+export async function tripsOn(db: AnySql, date: string): Promise<TripRow[]> {
+  return db<TripRow[]>`
+    select t.id::text, t.out_at, to_char(t.out_date, 'YYYY-MM-DD') as out_date, t.mode, t.driver, t.plate, t.trip, t.ekspedisi,
+           t.guard_name, t.n_do, t.sheets::float8, t.m2::float8,
+           (select string_agg(x.no_sj, ', ' order by x.id) from notify_departures x where x.trip_id = t.id and x.undone_at is null) as dos
+      from kd_trips t
+     where t.out_date = ${date}::date and t.undone_at is null
+     order by t.out_at desc`;
 }

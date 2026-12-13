@@ -30,7 +30,15 @@ type AnySql = Sql | any;
 
 export const MODES = ["antar", "diambil", "ekspedisi"] as const;
 export type PlanMode = (typeof MODES)[number];
-export type PlanStatus = "planned" | "out" | "delayed" | "cancelled";
+/**
+ * planned · out · delayed (Tunda) · cancelled (Batal) · resend ("Perlu dikirim
+ * ulang": it went out and came back, D16) · unplanned (a row that only carries
+ * the "Prioritas Manager" flag). "Tanpa supir" is a planned delivery with
+ * neither driver nor truck.
+ */
+export type PlanStatus = "planned" | "out" | "delayed" | "cancelled" | "resend" | "unplanned";
+export const DRIVER_KINDS = ["inhouse", "hired", "app"] as const;
+export type DriverKind = (typeof DRIVER_KINDS)[number];
 /** How far back a live Selaras DO that never went out is still in the queue. */
 export const QUEUE_LOOKBACK_DAYS = 14;
 /** Planning ahead: DOs due up to this many days after the day shown are offered. */
@@ -57,17 +65,18 @@ export interface PlanRow {
   trip: number;
   ekspedisi_name: string | null;
   ekspedisi_contact: string | null;
-  biaya: string | null;
   status: PlanStatus;
   note: string | null;
   out_at: Date | null;
   out_by: string | null;
   departure_id: string | null;
+  resend_n: number;
+  priority: boolean;
 }
 
 const PLAN_COLS = `id::text, do_ref, source, no_do, so_no, to_char(plan_date, 'YYYY-MM-DD') as plan_date, mode,
   driver_id::text, driver_name, driver_phone, vehicle_plate, trip, ekspedisi_name, ekspedisi_contact,
-  biaya::text, status, note, out_at, out_by, departure_id::text`;
+  status, note, out_at, out_by, departure_id::text, resend_n, priority`;
 
 // ── The DO universe ──────────────────────────────────────────────────────────
 
@@ -93,8 +102,7 @@ export interface QueueRow {
   trip: number | null;
   ekspedisi_name: string | null;
   ekspedisi_contact: string | null;
-  biaya: string | null;
-  status: PlanStatus | "unplanned";
+  status: PlanStatus;
   note: string | null;
   out_at: Date | null;
   out_by: string | null;
@@ -105,6 +113,10 @@ export interface QueueRow {
   msg_status: string | null;
   /** Days since the DO's own date (sj_date or the manual DO's day), for the queue. */
   age_days: number | null;
+  /** The planned driver's type (D17: "app" = the guard types the plate). */
+  driver_kind: DriverKind | null;
+  resend_n: number;
+  priority: boolean;
 }
 
 /**
@@ -137,13 +149,15 @@ export async function queue(db: AnySql, date: string): Promise<QueueRow[]> {
            coalesce(u.m_sheets, ln.sheets, 0)::float8 as sheets, coalesce(u.m_m2, ln.m2, 0)::float8 as m2,
            coalesce(u.m_items, ln.items) as items,
            p.id::text as plan_id, to_char(p.plan_date, 'YYYY-MM-DD') as plan_date, p.mode, p.driver_name, p.driver_phone,
-           p.vehicle_plate, p.trip, p.ekspedisi_name, p.ekspedisi_contact, p.biaya::text, coalesce(p.status, 'unplanned') as status,
+           p.vehicle_plate, p.trip, p.ekspedisi_name, p.ekspedisi_contact, coalesce(p.status, 'unplanned') as status,
            p.note, coalesce(p.out_at, legacy.departed_at) as out_at, coalesce(p.out_by, legacy.by_name) as out_by,
            coalesce(p.departure_id, legacy.id)::text as departure_id,
            chg.change as driver_change, msg.status as msg_status,
-           (${date}::date - u.sj_date) as age_days
+           (${date}::date - u.sj_date) as age_days,
+           dr.kind as driver_kind, coalesce(p.resend_n, 0) as resend_n, coalesce(p.priority, false) as priority
       from u
       left join kd_plan p on p.do_ref = u.do_ref
+      left join kd_drivers dr on dr.id = p.driver_id
       left join lateral (
         select customer_name_text, alamat_kirim, sales_name_text from erp_so_header
          where po_no = u.so_no order by erp_updated_at desc nulls last limit 1) h on u.source = 'selaras'
@@ -169,7 +183,7 @@ export async function queue(db: AnySql, date: string): Promise<QueueRow[]> {
          order by l.id desc limit 1) msg on true
      where (
              -- not out yet (and not dropped from the plan)
-             (coalesce(p.status, 'unplanned') in ('unplanned', 'planned', 'delayed') and legacy.id is null)
+             (coalesce(p.status, 'unplanned') in ('unplanned', 'planned', 'delayed', 'resend') and legacy.id is null)
              -- or it belongs to this day
              or p.plan_date = ${date}::date
              or ((coalesce(p.out_at, legacy.departed_at) at time zone 'Asia/Jakarta')::date = ${date}::date)
@@ -178,10 +192,69 @@ export async function queue(db: AnySql, date: string): Promise<QueueRow[]> {
   `;
 }
 
+/**
+ * "Cek status DO" (§23.3): any DO, any date, by DO, SO, customer or driver.
+ * Selaras DOs from the last 180 days plus every manual DO.
+ */
+export async function findDo(db: AnySql, q: string, today: string): Promise<QueueRow[]> {
+  const needle = q.trim().slice(0, 60);
+  if (needle.length < 3) return [];
+  const like = `%${needle.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+  const from = addDaysIso(today, -180);
+  return db<QueueRow[]>`
+    with u as (
+      select d.id as do_ref, 'selaras'::text as source, coalesce(d.no_sj, d.id) as no_do, d.so_no, d.sj_date, d.cara_kirim,
+             null::text as m_customer, null::text as m_address, (d.deleted_at is not null or lower(coalesce(d.cancel_order, '')) = 'yes') as dead
+        from erp_do_header d
+       where d.sj_date >= ${from}::date
+      union all
+      select 'm:' || m.id, 'manual', m.no_do, m.so_no, (m.created_at at time zone 'Asia/Jakarta')::date, null,
+             m.customer, m.address, m.cancelled_at is not null
+        from kd_manual_do m
+    )
+    select u.do_ref, u.source, u.no_do, u.so_no, to_char(u.sj_date, 'YYYY-MM-DD') as sj_date,
+           coalesce(u.m_customer, h.customer_name_text) as customer, coalesce(u.m_address, h.alamat_kirim) as address,
+           h.sales_name_text as sales, u.cara_kirim, 0::float8 as sheets, 0::float8 as m2, null::text as items,
+           p.id::text as plan_id, to_char(p.plan_date, 'YYYY-MM-DD') as plan_date, p.mode, p.driver_name, p.driver_phone,
+           p.vehicle_plate, p.trip, p.ekspedisi_name, p.ekspedisi_contact,
+           case when u.dead then 'cancelled' else coalesce(p.status, case when x.id is not null then 'out' else 'unplanned' end) end as status,
+           p.note, coalesce(p.out_at, x.departed_at) as out_at, coalesce(p.out_by, x.by_name) as out_by,
+           coalesce(p.departure_id, x.id)::text as departure_id, null::text as driver_change, null::text as msg_status,
+           (${today}::date - u.sj_date) as age_days, null::text as driver_kind,
+           coalesce(p.resend_n, 0) as resend_n, coalesce(p.priority, false) as priority
+      from u
+      left join kd_plan p on p.do_ref = u.do_ref
+      left join lateral (
+        select customer_name_text, alamat_kirim, sales_name_text from erp_so_header
+         where po_no = u.so_no order by erp_updated_at desc nulls last limit 1) h on u.source = 'selaras'
+      left join lateral (
+        select y.id, y.departed_at, y.by_name from notify_departures y
+         where y.do_id = u.do_ref and y.undone_at is null and y.returned_at is null order by y.id desc limit 1) x on p.id is null
+     where u.no_do ilike ${like} or u.so_no ilike ${like} or coalesce(u.m_customer, h.customer_name_text) ilike ${like}
+        or p.driver_name ilike ${like} or p.vehicle_plate ilike ${like}
+     order by u.sj_date desc nulls last
+     limit 30`;
+}
+
 // ── Lists: drivers, vehicles ─────────────────────────────────────────────────
 
-export async function drivers(db: AnySql): Promise<{ id: string; name: string; phone_e164: string | null; active: boolean }[]> {
-  return db`select id::text, name, phone_e164, active from kd_drivers order by active desc, name`;
+export interface DriverRow {
+  id: string;
+  name: string;
+  phone_e164: string | null;
+  kind: DriverKind;
+  default_plate: string | null;
+  vendor: string | null;
+  active: boolean;
+}
+
+export async function drivers(db: AnySql): Promise<DriverRow[]> {
+  return db`select id::text, name, phone_e164, kind, default_plate, vendor, active from kd_drivers order by active desc, name`;
+}
+
+/** Kontrol DO's placeholders for app couriers ("Aplikasi", "Aplikasi2", "Deliveree") are app drivers (D17). */
+export function guessDriverKind(name: string): DriverKind | null {
+  return /^(aplikasi\s*\d*|deliveree|lalamove|gojek|grab|go-?box|maxim)\b/i.test(name.trim()) ? "app" : null;
 }
 
 export async function vehicles(db: AnySql): Promise<{ id: string; plate: string; owner: string; note: string | null; active: boolean }[]> {
@@ -189,14 +262,19 @@ export async function vehicles(db: AnySql): Promise<{ id: string; plate: string;
 }
 
 /** Find or add a driver by name (the Excel and the plan form both type names). */
-export async function ensureDriver(db: AnySql, name: string, phone: string | null): Promise<{ id: string; name: string; phone: string | null }> {
+export async function ensureDriver(
+  db: AnySql,
+  name: string,
+  phone: string | null,
+): Promise<{ id: string; name: string; phone: string | null; kind: DriverKind; defaultPlate: string | null }> {
   const clean = name.trim().replace(/\s+/g, " ").slice(0, 60);
   phone = phone ? normalizeNumber(phone) : null;
-  const [d] = await db<{ id: string; name: string; phone_e164: string | null }[]>`
-    insert into kd_drivers (name, phone_e164) values (${clean}, ${phone})
+  const kind = guessDriverKind(clean) ?? "inhouse";
+  const [d] = await db<{ id: string; name: string; phone_e164: string | null; kind: DriverKind; default_plate: string | null }[]>`
+    insert into kd_drivers (name, phone_e164, kind) values (${clean}, ${phone}, ${kind})
     on conflict (lower(name)) do update set phone_e164 = coalesce(kd_drivers.phone_e164, excluded.phone_e164), active = true
-    returning id::text, name, phone_e164`;
-  return { id: d!.id, name: d!.name, phone: d!.phone_e164 };
+    returning id::text, name, phone_e164, kind, default_plate`;
+  return { id: d!.id, name: d!.name, phone: d!.phone_e164, kind: d!.kind, defaultPlate: d!.default_plate };
 }
 
 export async function ensureVehicle(db: AnySql, plate: string): Promise<void> {
@@ -245,8 +323,9 @@ export interface PlanInput {
   trip?: number | null;
   ekspedisiName?: string | null;
   ekspedisiContact?: string | null;
-  biaya?: number | null;
   note?: string | null;
+  /** Why it changed (the change feed); optional. Costs are not entered here (D18). */
+  reason?: string | null;
   by: string;
   now: Date;
 }
@@ -275,11 +354,20 @@ async function loadDo(tx: AnySql, doRef: string): Promise<DoFacts> {
   return { doRef, source: "selaras", noDo: d.no_sj ?? doRef, soNo: d.so_no, sjDate: d.sj };
 }
 
-async function logChange(tx: AnySql, plan: { id: string; do_ref: string }, field: string, from: unknown, to: unknown, by: string): Promise<void> {
+export async function logChange(
+  tx: AnySql,
+  plan: { id: string; do_ref: string },
+  field: string,
+  from: unknown,
+  to: unknown,
+  by: string,
+  reason: string | null = null,
+): Promise<void> {
   const f = from == null || from === "" ? null : String(from);
   const t = to == null || to === "" ? null : String(to);
   if (f === t) return;
-  await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name) values (${plan.id}, ${plan.do_ref}, ${field}, ${f}, ${t}, ${by})`;
+  await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason)
+           values (${plan.id}, ${plan.do_ref}, ${field}, ${f}, ${t}, ${by}, ${reason?.trim().slice(0, 200) || null})`;
 }
 
 /** True when a plan is complete enough to tell the customer (D12). */
@@ -311,8 +399,7 @@ export async function savePlan(db: AnySql, input: PlanInput): Promise<SaveResult
   if (!Number.isFinite(trip) || trip < 1 || trip > 9) throw new DispatchError("Rit harus 1–9.");
   const exName = input.ekspedisiName?.trim().slice(0, 80) || null;
   if (input.mode === "ekspedisi" && !exName) throw new DispatchError("Nama ekspedisi wajib diisi.");
-  const biaya = input.biaya == null || (input.biaya as unknown) === "" ? null : Number(input.biaya);
-  if (biaya !== null && (!Number.isFinite(biaya) || biaya < 0)) throw new DispatchError("Biaya harus angka ≥ 0.");
+  const reason = input.reason?.trim().slice(0, 200) || null;
 
   const out = await db.begin(async (tx: AnySql) => {
     const facts = await loadDo(tx, input.doRef);
@@ -320,6 +407,10 @@ export async function savePlan(db: AnySql, input: PlanInput): Promise<SaveResult
     if (input.mode === "antar" && input.driver?.trim()) {
       const d = await ensureDriver(tx, input.driver, input.driverPhone?.trim() || null);
       driver = { id: d.id, name: d.name, phone: d.phone };
+      // D17: an app courier's plate is unknown until it arrives; the guard types it at the gate.
+      if (d.kind === "app") plate = null;
+      // A driver with a usual truck: that truck unless another is given.
+      else if (!plate && d.defaultPlate) plate = d.defaultPlate;
     }
     if (plate) await ensureVehicle(tx, plate);
     const fields = {
@@ -332,7 +423,6 @@ export async function savePlan(db: AnySql, input: PlanInput): Promise<SaveResult
       trip: input.mode === "antar" ? trip : 1,
       ekspedisi_name: input.mode === "ekspedisi" ? exName : null,
       ekspedisi_contact: input.mode === "ekspedisi" ? input.ekspedisiContact?.trim().slice(0, 60) || null : null,
-      biaya,
       note: input.note?.trim().slice(0, 200) || null,
     };
     const [cur] = (await tx.unsafe(`select ${PLAN_COLS} from kd_plan where do_ref = $1 for update`, [input.doRef])) as PlanRow[];
@@ -341,32 +431,35 @@ export async function savePlan(db: AnySql, input: PlanInput): Promise<SaveResult
     if (!cur) {
       const [p] = (await tx.unsafe(
         `insert into kd_plan (do_ref, source, no_do, so_no, plan_date, mode, driver_id, driver_name, driver_phone, vehicle_plate,
-                              trip, ekspedisi_name, ekspedisi_contact, biaya, note, status, created_by, updated_by)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'planned', $16, $16)
+                              trip, ekspedisi_name, ekspedisi_contact, note, status, created_by, updated_by)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'planned', $15, $15)
          returning ${PLAN_COLS}`,
         [input.doRef, facts.source, facts.noDo, facts.soNo, fields.plan_date, fields.mode, fields.driver_id, fields.driver_name,
-         fields.driver_phone, fields.vehicle_plate, fields.trip, fields.ekspedisi_name, fields.ekspedisi_contact, fields.biaya,
+         fields.driver_phone, fields.vehicle_plate, fields.trip, fields.ekspedisi_name, fields.ekspedisi_contact,
          fields.note, input.by],
       )) as PlanRow[];
       plan = p!;
-      await logChange(tx, plan, "rencana", null, `${fields.plan_date} · ${fields.mode}`, input.by);
-      if (fields.driver_name) await logChange(tx, plan, "driver", null, fields.driver_name, input.by);
+      await logChange(tx, plan, "rencana", null, `${fields.plan_date} · ${fields.mode}`, input.by, reason);
+      if (fields.driver_name) await logChange(tx, plan, "driver", null, fields.driver_name, input.by, reason);
     } else {
-      await logChange(tx, cur, "tanggal", cur.status === "delayed" ? "belum pasti" : cur.plan_date, fields.plan_date, input.by);
-      await logChange(tx, cur, "cara", cur.mode, fields.mode, input.by);
-      await logChange(tx, cur, "driver", cur.driver_name, fields.driver_name, input.by);
-      await logChange(tx, cur, "plat", cur.vehicle_plate, fields.vehicle_plate, input.by);
-      await logChange(tx, cur, "rit", cur.trip, fields.trip, input.by);
-      await logChange(tx, cur, "ekspedisi", cur.ekspedisi_name, fields.ekspedisi_name, input.by);
-      await logChange(tx, cur, "biaya", cur.biaya == null ? null : Number(cur.biaya), fields.biaya, input.by);
-      if (cur.status === "cancelled") await logChange(tx, cur, "status", "cancelled", "planned", input.by);
+      const wasDate = cur.status === "delayed" ? "belum pasti" : cur.status === "unplanned" ? null : cur.plan_date;
+      if (cur.status === "unplanned") await logChange(tx, cur, "rencana", null, `${fields.plan_date} · ${fields.mode}`, input.by, reason);
+      else await logChange(tx, cur, "tanggal", wasDate, fields.plan_date, input.by, reason);
+      await logChange(tx, cur, "cara", cur.status === "unplanned" ? null : cur.mode, fields.mode, input.by, reason);
+      await logChange(tx, cur, "driver", cur.driver_name, fields.driver_name, input.by, reason);
+      await logChange(tx, cur, "plat", cur.vehicle_plate, fields.vehicle_plate, input.by, reason);
+      await logChange(tx, cur, "rit", cur.trip, fields.trip, input.by, reason);
+      await logChange(tx, cur, "ekspedisi", cur.ekspedisi_name, fields.ekspedisi_name, input.by, reason);
+      if (cur.status === "cancelled" || cur.status === "resend") {
+        await logChange(tx, cur, "status", cur.status === "resend" ? "perlu dikirim ulang" : "cancelled", "planned", input.by, reason);
+      }
       const [p] = (await tx.unsafe(
         `update kd_plan set plan_date = $2, mode = $3, driver_id = $4, driver_name = $5, driver_phone = $6, vehicle_plate = $7,
-                trip = $8, ekspedisi_name = $9, ekspedisi_contact = $10, biaya = $11, note = $12, status = 'planned',
-                updated_by = $13, updated_at = now()
+                trip = $8, ekspedisi_name = $9, ekspedisi_contact = $10, note = $11, status = 'planned',
+                updated_by = $12, updated_at = now()
           where id = $1 returning ${PLAN_COLS}`,
         [cur.id, fields.plan_date, fields.mode, fields.driver_id, fields.driver_name, fields.driver_phone, fields.vehicle_plate,
-         fields.trip, fields.ekspedisi_name, fields.ekspedisi_contact, fields.biaya, fields.note, input.by],
+         fields.trip, fields.ekspedisi_name, fields.ekspedisi_contact, fields.note, input.by],
       )) as PlanRow[];
       plan = p!;
     }
@@ -383,6 +476,13 @@ async function wasAnnounced(db: AnySql, doId: string): Promise<boolean> {
         or exists (select 1 from notify_dispatch where do_id = ${doId} and last_mark_id is not null)
         or exists (select 1 from notify_ledger where subject_ref = ${doId} and recipient_role = 'customer'
                      and milestone in ('delivery_scheduled', 'delivery_changed') and status = any(${SENT})) as yes`;
+  return Boolean(r?.yes);
+}
+
+async function resendAnnounced(db: AnySql, doId: string, n: number): Promise<boolean> {
+  const [r] = await db<{ yes: boolean }[]>`
+    select exists (select 1 from order_events where event_type = 'do.planned' and payload->>'do_id' = ${doId}
+                    and payload->>'resend' = ${String(n)}) as yes`;
   return Boolean(r?.yes);
 }
 
@@ -403,7 +503,9 @@ async function announce(db: AnySql, plan: PlanRow, facts: DoFacts, by: string, n
   if (!announceable(plan)) return null;
   if ((await scheduleSource(db)) !== "plan") return null;
   const doId = facts.doRef;
-  if (!(await wasAnnounced(db, doId))) {
+  // D16: goods that came back and are planned again get a fresh "dijadwalkan", marked pengiriman ulang.
+  const resend = plan.resend_n > 0 && !(await resendAnnounced(db, doId, plan.resend_n)) ? plan.resend_n : 0;
+  if (resend || !(await wasAnnounced(db, doId))) {
     await db.begin(async (tx: AnySql) => {
       // A staff mark made before this plan (e.g. a §20 Tunda) does not supersede it; a later one does.
       const [prior] = await tx<{ m: string | null }[]>`select last_mark_id::text as m from notify_dispatch where do_id = ${doId}`;
@@ -415,7 +517,7 @@ async function announce(db: AnySql, plan: PlanRow, facts: DoFacts, by: string, n
         tx,
         [
           {
-            event_key: `do.planned:${doId}:${plan.plan_date}`,
+            event_key: `do.planned:${doId}:${plan.plan_date}${resend ? `:r${resend}` : ""}`,
             event_type: "do.planned",
             so_no: facts.soNo,
             subject_ref: facts.noDo,
@@ -430,6 +532,7 @@ async function announce(db: AnySql, plan: PlanRow, facts: DoFacts, by: string, n
               ekspedisi_name: plan.ekspedisi_name,
               ekspedisi_contact: plan.ekspedisi_contact,
               source: "plan",
+              resend,
               after_mark: prior?.m ?? null,
               by,
             },
@@ -463,12 +566,14 @@ export async function tunda(db: AnySql, input: { doRef: string; toDate: string |
     const f = await loadDo(tx, input.doRef);
     let [cur] = (await tx.unsafe(`select ${PLAN_COLS} from kd_plan where do_ref = $1 for update`, [input.doRef])) as PlanRow[];
     if (cur?.status === "out") throw new DispatchError(`${f.noDo} sudah keluar gerbang.`, 409);
-    if (!cur) {
+    if (!cur || cur.status === "unplanned") {
+      if (cur) await tx`delete from kd_plan where id = ${cur.id} and status = 'unplanned'`;
       [cur] = (await tx.unsafe(
         `insert into kd_plan (do_ref, source, no_do, so_no, plan_date, status, created_by, updated_by)
          values ($1, $2, $3, $4, null, 'delayed', $5, $5) returning ${PLAN_COLS}`,
         [input.doRef, f.source, f.noDo, f.soNo, input.by],
       )) as PlanRow[];
+      if (cur?.priority) await tx`update kd_plan set priority = true where id = ${cur!.id}`;
     }
     await logChange(tx, cur!, "tanggal", cur!.status === "delayed" ? "belum pasti" : cur!.plan_date, input.toDate ?? "belum pasti", input.by);
     await tx`
@@ -506,6 +611,91 @@ export async function cancelPlan(db: AnySql, input: { doRef: string; reason: str
   });
 }
 
-export async function planLog(db: AnySql, doRef: string): Promise<{ field: string; from_v: string | null; to_v: string | null; by_name: string | null; at: Date }[]> {
-  return db`select field, from_v, to_v, by_name, at from kd_plan_log where do_ref = ${doRef} order by at desc, id desc limit 50`;
+export async function planLog(
+  db: AnySql,
+  doRef: string,
+): Promise<{ field: string; from_v: string | null; to_v: string | null; by_name: string | null; reason: string | null; at: Date }[]> {
+  return db`select field, from_v, to_v, by_name, reason, at from kd_plan_log where do_ref = ${doRef} order by at desc, id desc`;
+}
+
+/**
+ * "Perlu dikirim ulang" (D16): the goods went out and came back (returned or
+ * rejected). The DO goes back to the queue; planned again, the customer gets a
+ * fresh "dijadwalkan", marked pengiriman ulang.
+ */
+export async function markResend(db: AnySql, input: { doRef: string; reason: string | null; by: string }): Promise<void> {
+  const reason = input.reason?.trim().slice(0, 200) || null;
+  if (!reason) throw new DispatchError("Tulis alasannya (mis. barang ditolak, alamat salah).");
+  await db.begin(async (tx: AnySql) => {
+    const [cur] = (await tx.unsafe(`select ${PLAN_COLS} from kd_plan where do_ref = $1 for update`, [input.doRef])) as PlanRow[];
+    if (!cur || cur.status !== "out") throw new DispatchError("Hanya DO yang sudah keluar gerbang yang bisa dikirim ulang.", 409);
+    if (cur.departure_id) await tx`update notify_departures set returned_at = now() where id = ${cur.departure_id}`;
+    await tx`update kd_plan set status = 'resend', resend_n = resend_n + 1, out_at = null, out_by = null, departure_id = null,
+                    updated_by = ${input.by}, updated_at = now() where id = ${cur.id}`;
+    await logChange(tx, cur, "status", "terkirim", "perlu dikirim ulang", input.by, reason);
+    if (!isManualRef(input.doRef)) {
+      await tx`update notify_dispatch set departed_on = null, departed_at = null, departed_plate = null, departed_driver = null,
+                      departed_by = null, updated_by = ${input.by}, updated_at = now() where do_id = ${input.doRef}`;
+    }
+  });
+}
+
+/** "Prioritas Manager": a flag the manager sets; it sorts the DO first in every list and at the gate. */
+export async function setPriority(db: AnySql, input: { doRef: string; on: boolean; by: string }): Promise<void> {
+  await db.begin(async (tx: AnySql) => {
+    const [cur] = await tx<{ id: string; do_ref: string; priority: boolean }[]>`
+      select id::text, do_ref, priority from kd_plan where do_ref = ${input.doRef} for update`;
+    if (!cur) {
+      if (!input.on) return;
+      const f = await loadDo(tx, input.doRef);
+      const [p] = await tx<{ id: string; do_ref: string }[]>`
+        insert into kd_plan (do_ref, source, no_do, so_no, status, priority, created_by, updated_by)
+        values (${input.doRef}, ${f.source}, ${f.noDo}, ${f.soNo}, 'unplanned', true, ${input.by}, ${input.by})
+        returning id::text, do_ref`;
+      await logChange(tx, p!, "prioritas", null, "ya", input.by);
+      return;
+    }
+    if (cur.priority === input.on) return;
+    await tx`update kd_plan set priority = ${input.on}, updated_by = ${input.by}, updated_at = now() where id = ${cur.id}`;
+    await logChange(tx, cur, "prioritas", cur.priority ? "ya" : null, input.on ? "ya" : null, input.by);
+  });
+}
+
+export interface FeedRow {
+  id: string;
+  do_ref: string;
+  no_do: string;
+  so_no: string | null;
+  field: string;
+  from_v: string | null;
+  to_v: string | null;
+  by_name: string | null;
+  reason: string | null;
+  at: Date;
+  seen_at: Date | null;
+  seen_by: string | null;
+}
+
+/**
+ * "Perubahan Pengiriman Terbaru" (§23.3): changes to a plan after it was made —
+ * driver, truck, date, cancellations, re-sends — newest first, all of them
+ * (no "+80 lainnya" cut-off). `unseenOnly` hides what was marked seen.
+ */
+export async function changeFeed(db: AnySql, days: number, unseenOnly: boolean): Promise<FeedRow[]> {
+  return db<FeedRow[]>`
+    select g.id::text, g.do_ref, p.no_do, p.so_no, g.field, g.from_v, g.to_v, g.by_name, g.reason, g.at, g.seen_at, g.seen_by
+      from kd_plan_log g join kd_plan p on p.id = g.plan_id
+     where g.at >= now() - make_interval(days => ${days})
+       and g.from_v is not null
+       and g.field in ('driver', 'plat', 'tanggal', 'status', 'cara', 'ekspedisi')
+       and (${!unseenOnly} or g.seen_at is null)
+     order by g.at desc, g.id desc`;
+}
+
+/** "Tandai sudah dilihat": the given rows, or every unseen one. */
+export async function markSeen(db: AnySql, ids: string[] | "all", by: string): Promise<number> {
+  const r = ids === "all"
+    ? await db`update kd_plan_log set seen_at = now(), seen_by = ${by} where seen_at is null and from_v is not null returning id`
+    : await db`update kd_plan_log set seen_at = now(), seen_by = ${by} where id = any(${ids.filter((x) => /^\d+$/.test(x))}::bigint[]) and seen_at is null returning id`;
+  return r.length;
 }

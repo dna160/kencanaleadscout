@@ -290,7 +290,11 @@ export async function runNotifyMigrations(db: Sql): Promise<void> {
       undone_by  text
     )
   `;
-  await db`create unique index if not exists notify_departures_live_idx on notify_departures (do_id) where undone_at is null`;
+  // One live exit per DO. A delivery that came back (§23 D16 "Perlu dikirim ulang",
+  // returned_at) no longer counts, so the DO can leave again.
+  await db`alter table notify_departures add column if not exists returned_at timestamptz`;
+  await db`drop index if exists notify_departures_live_idx`;
+  await db`create unique index if not exists notify_departures_live2_idx on notify_departures (do_id) where undone_at is null and returned_at is null`;
   await db`alter table notify_dispatch add column if not exists departed_at     timestamptz`;
   await db`alter table notify_dispatch add column if not exists departed_plate  text`;
   await db`alter table notify_dispatch add column if not exists departed_driver text`;

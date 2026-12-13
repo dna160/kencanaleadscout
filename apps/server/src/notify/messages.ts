@@ -62,7 +62,7 @@ export interface OrderContext {
  * Recorded on every ledger row (PRD §8). Bump when wording changes, so a
  * complaint about a message can be traced to the exact template that sent it.
  */
-export const TEMPLATE_VERSION = "2026-12-10.1";
+export const TEMPLATE_VERSION = "2026-12-13.1";
 
 export const FOOTER = "_Balas STOP untuk berhenti menerima notifikasi pesanan._";
 export const SIGNATURE = "— PT Kencana Panelindo";
@@ -153,6 +153,8 @@ export interface PlanFacts {
   mode: "antar" | "diambil" | "ekspedisi";
   ekspedisiName: string | null;
   ekspedisiContact: string | null;
+  /** D16: the goods came back and are sent again ("pengiriman ulang"). */
+  resend?: boolean;
 }
 
 // §23.6.2: the transit line only when the address clearly names a place outside
@@ -268,7 +270,7 @@ export function renderCustomerMessage(m: Milestone, ctx: OrderContext, opts: Ren
     // §23.6.2: the commitment is the factory gate, not the arrival.
     const d = ctx.delivery;
     if (!d) throw new Error("delivery_scheduled needs ctx.delivery");
-    const lead = `Pesanan *${ctx.soNo}*`;
+    const lead = opts.plan.resend ? `Pengiriman ulang pesanan *${ctx.soNo}*` : `Pesanan *${ctx.soNo}*`;
     if (opts.plan.mode === "ekspedisi") {
       parts.push(`${lead} dijadwalkan keluar dari pabrik kami pada ${formatDateId(d.sjDate)} dan akan diserahkan ke ekspedisi ${ekspedisiLabel(opts.plan)}.`);
       parts.push(`No. surat jalan: ${d.sjNo}`);

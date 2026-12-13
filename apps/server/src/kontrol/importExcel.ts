@@ -39,6 +39,8 @@ const FIELDS: Record<string, RegExp> = {
   biaya: /(biaya|ongkos|cost|tarif)/i,
   ekspedisi: /(ekspedisi|expedisi)/i,
   note: /(ket|catatan|note|remark)/i,
+  // Kontrol DO's "Status Pengiriman": rows already Terkirim / Dibatalkan are not today's plan.
+  status: /^status/i,
 };
 
 export interface ImportRow {
@@ -56,8 +58,10 @@ export interface ImportRow {
   address: string | null;
   sheets: number | null;
   m2: number | null;
+  /** Read for the preview and the later history import; never planned with (D18). */
   biaya: number | null;
   note: string | null;
+  status: string | null;
   /** Selaras erp_do_header.id when matched; null = a manual DO. */
   do_id: string | null;
   match: "selaras" | "manual" | "manual_existing";
@@ -136,7 +140,8 @@ export function parsePlanSheet(buffer: Buffer): { columns: Record<string, string
     let mode: PlanMode = "antar";
     let driver: string | null = driverCell || null;
     let ekspedisi: string | null = ekspedisiCell || null;
-    if (/^diambil|^ambil/i.test(driverCell)) {
+    // Kontrol DO's list spells it Diambil, Diambi, di Ambil.
+    if (/^(di\s*)?ambi(l)?\b/i.test(driverCell)) {
       mode = "diambil";
       driver = null;
     } else if (ekspedisi || /^(ekspedisi|expedisi)\b/i.test(driverCell)) {
@@ -164,6 +169,7 @@ export function parsePlanSheet(buffer: Buffer): { columns: Record<string, string
       m2: num(get("m2")),
       biaya: num(get("biaya")),
       note: get("note") || null,
+      status: get("status") || null,
     });
   }
   if (!rows.length) throw new DispatchError("Tidak ada baris DO di file.");
@@ -191,6 +197,7 @@ export async function previewImport(db: AnySql, buffer: Buffer): Promise<ImportP
     if (!live && hits.length) problem = "DO ini sudah dibatalkan di Selaras";
     if (r.mode === "antar" && r.plate && !normalizePlate(r.plate)) problem = `No. polisi "${r.plate}" tidak dikenali`;
     if (r.mode === "ekspedisi" && !r.ekspedisi) problem = "Nama ekspedisi kosong";
+    if (r.status && /terkirim|batal/i.test(r.status)) problem = `Status "${r.status}": dilewati`;
     return {
       ...r,
       do_id: live?.id ?? null,
@@ -211,7 +218,7 @@ export interface ApplyResult {
 }
 
 /** Plan every row for `date` (manual DOs are created first). One bad row does not stop the rest. */
-export async function applyImport(db: AnySql, buffer: Buffer, date: string, by: string, now: Date): Promise<ApplyResult[]> {
+export async function applyImport(db: AnySql, buffer: Buffer, date: string, by: string, now: Date, fileName: string | null = null): Promise<ApplyResult[]> {
   const preview = await previewImport(db, buffer);
   const out: ApplyResult[] = [];
   for (const r of preview.rows) {
@@ -228,7 +235,7 @@ export async function applyImport(db: AnySql, buffer: Buffer, date: string, by: 
       }
       const res = await savePlan(db, {
         doRef, date, mode: r.mode, driver: r.driver, driverPhone: r.phone, plate: r.plate, trip: r.trip,
-        ekspedisiName: r.ekspedisi, biaya: r.biaya, note: r.note, by, now,
+        ekspedisiName: r.ekspedisi, note: r.note, reason: "impor Excel (darurat)", by, now,
       });
       out.push({ line: r.line, no_do: r.no_do, ok: true, told: res.told, error: null });
     } catch (err) {
@@ -236,5 +243,15 @@ export async function applyImport(db: AnySql, buffer: Buffer, date: string, by: 
       out.push({ line: r.line, no_do: r.no_do, ok: false, told: null, error: err.message });
     }
   }
+  // D15: falling back to Excel is visible on the dashboard, not routine.
+  await db`
+    insert into kd_import_log (by_name, plan_date, file_name, rows_read, rows_ok)
+    values (${by}, ${date}, ${fileName?.slice(0, 120) ?? null}, ${out.length}, ${out.filter((r) => r.ok).length})`;
   return out;
+}
+
+export async function importLog(db: AnySql, days = 30): Promise<{ id: string; at: Date; by_name: string | null; plan_date: string; file_name: string | null; rows_read: number; rows_ok: number }[]> {
+  return db`
+    select id::text, at, by_name, to_char(plan_date, 'YYYY-MM-DD') as plan_date, file_name, rows_read, rows_ok
+      from kd_import_log where at >= now() - make_interval(days => ${days}) order by at desc`;
 }

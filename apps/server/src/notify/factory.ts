@@ -104,7 +104,7 @@ export async function factoryList(db: AnySql, today: string): Promise<FactoryRow
         select customer_name_text, alamat_kirim from erp_so_header
          where po_no = b.so_no order by erp_updated_at desc nulls last limit 1) h on true
       left join lateral (
-        select * from notify_departures where do_id = b.do_id and undone_at is null limit 1) dep on true
+        select * from notify_departures where do_id = b.do_id and undone_at is null and returned_at is null limit 1) dep on true
       left join lateral (
         select status from notify_ledger
          where dep.event_id is not null and event_id = dep.event_id and recipient_role = 'customer'
@@ -149,7 +149,7 @@ export async function markSent(db: AnySql, input: SentInput): Promise<{ departur
       throw new DispatchError(`${label} dijadwalkan ${s.eff}, belum hari ini. Tekan hanya setelah truk berangkat.`, 409);
     }
     const [live] = await tx<{ id: string }[]>`
-      select id::text from notify_departures where do_id = ${d.id} and undone_at is null`;
+      select id::text from notify_departures where do_id = ${d.id} and undone_at is null and returned_at is null`;
     if (live) throw new DispatchError(`${label} sudah ditandai terkirim.`, 409);
 
     const [dep] = await tx<{ id: string }[]>`

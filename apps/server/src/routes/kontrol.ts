@@ -21,12 +21,15 @@ import { DispatchError } from "../notify/dispatch.js";
 import { holdFor, wibDate } from "../notify/rules.js";
 import {
   checkRolePin, gateExit, gateList, gateUndo, guardByPin, listGuards, ROLES, rolesSet, saveGuard, setRolePin, spbList, spbReceive,
-  type Guard, type Role,
+  spbSent, tripsOn, type Guard, type Role,
 } from "../kontrol/gate.js";
-import { applyImport, previewImport } from "../kontrol/importExcel.js";
+import { applyImport, importLog, previewImport } from "../kontrol/importExcel.js";
 import {
-  addManualDo, cancelPlan, drivers, ensureDriver, MODES, planLog, queue, savePlan, tunda, vehicles, type PlanMode,
+  addManualDo, cancelPlan, changeFeed, DRIVER_KINDS, drivers, ensureDriver, findDo, markResend, markSeen, MODES, planLog, queue,
+  savePlan, setPriority, tunda, vehicles, type DriverKind, type PlanMode,
 } from "../kontrol/plan.js";
+import { exportXlsx, metrics, type ExportKind } from "../kontrol/reports.js";
+import { addDaysIso } from "../notify/messages.js";
 import { normalizePlate } from "../notify/factory.js";
 
 const WINDOW_MS = 10 * 60 * 1000;
@@ -175,7 +178,7 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
         const r = await savePlan(db, {
           doRef, date: str(b["date"]) ?? "", mode, driver: str(b["driver"]), driverPhone: str(b["driverPhone"]),
           plate: str(b["plate"]), trip: numOrNull(b["trip"]), ekspedisiName: str(b["ekspedisiName"]),
-          ekspedisiContact: str(b["ekspedisiContact"]), biaya: numOrNull(b["biaya"]), note: str(b["note"]), by, now,
+          ekspedisiContact: str(b["ekspedisiContact"]), note: str(b["note"]), reason: str(b["reason"]), by, now,
         });
         results.push({ doRef, ok: true, told: r.told });
       } catch (err) {
@@ -213,8 +216,19 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     const raw = str(b["phone"])?.trim() ?? null;
     const phone = raw ? normalizeNumber(raw) : null;
     if (raw && !phone) return reply.code(400).send({ error: `${raw} bukan nomor HP Indonesia yang valid.` });
+    const kind = str(b["kind"]) as DriverKind | null;
+    if (kind && !DRIVER_KINDS.includes(kind)) return reply.code(400).send({ error: "Jenis driver: inhouse, hired, atau app." });
+    let plate: string | null | undefined;
+    if (b["defaultPlate"] !== undefined) {
+      const rawPlate = str(b["defaultPlate"])?.trim() || null;
+      plate = rawPlate ? normalizePlate(rawPlate) : null;
+      if (rawPlate && !plate) return reply.code(400).send({ error: `No. polisi "${rawPlate}" tidak dikenali. Contoh: B 9012 KCN.` });
+    }
     const d = await ensureDriver(db, name, null);
     if (raw !== null) await db`update kd_drivers set phone_e164 = ${phone} where id = ${d.id}`;
+    if (kind) await db`update kd_drivers set kind = ${kind}, default_plate = case when ${kind} = 'app' then null else default_plate end where id = ${d.id}`;
+    if (plate !== undefined && kind !== "app") await db`update kd_drivers set default_plate = ${plate} where id = ${d.id}`;
+    if (b["vendor"] !== undefined) await db`update kd_drivers set vendor = ${str(b["vendor"])?.trim().slice(0, 80) || null} where id = ${d.id}`;
     if (typeof b["active"] === "boolean") await db`update kd_drivers set active = ${b["active"]} where id = ${d.id}`;
     return { ok: true, drivers: await drivers(db) };
   });
@@ -246,7 +260,7 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     if (q.apply === "1") {
       const date = q.date && ISO.test(q.date) ? q.date : null;
       if (!date) return reply.code(400).send({ error: "Pilih tanggal rencana." });
-      const results = await run(reply, () => applyImport(db, buf, date, by, new Date()));
+      const results = await run(reply, () => applyImport(db, buf, date, by, new Date(), file.filename ?? null));
       if (!results) return;
       req.log.info({ actor: by, date, n: results.length, ok: results.filter((r) => r.ok).length }, "kontrol: excel imported");
       return { results };
@@ -280,16 +294,16 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     const doRef = str((req.body as Record<string, unknown> | null)?.["doRef"]);
     if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
     const [p] = await db<{ mode: PlanMode; driver_name: string | null; driver_phone: string | null; vehicle_plate: string | null; trip: number;
-      ekspedisi_name: string | null; ekspedisi_contact: string | null; biaya: string | null; note: string | null }[]>`
-      select mode, driver_name, driver_phone, vehicle_plate, trip, ekspedisi_name, ekspedisi_contact, biaya::text, note
-        from kd_plan where do_ref = ${doRef}`;
+      ekspedisi_name: string | null; ekspedisi_contact: string | null; note: string | null }[]>`
+      select mode, driver_name, driver_phone, vehicle_plate, trip, ekspedisi_name, ekspedisi_contact, note
+        from kd_plan where do_ref = ${doRef} and status <> 'unplanned'`;
     if (!p) return reply.code(409).send({ error: "Rencanakan dulu (driver / diambil / ekspedisi) di Rencana Kirim." });
     const now = new Date();
     const r = await run(reply, () =>
       savePlan(db, {
         doRef, date: wibDate(now), mode: p.mode, driver: p.driver_name, driverPhone: p.driver_phone, plate: p.vehicle_plate,
         trip: p.trip, ekspedisiName: p.ekspedisi_name, ekspedisiContact: p.ekspedisi_contact,
-        biaya: p.biaya == null ? null : Number(p.biaya), note: p.note, by, now,
+        note: p.note, reason: "Kirim hari ini (HO)", by, now,
       }),
     );
     if (r) return { ok: true, ...r };
@@ -348,14 +362,127 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  /** "Perlu dikirim ulang" (D16): an out DO came back; it returns to the queue. */
+  app.post("/api/kd/resend", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    const by = needActor(req, reply);
+    if (!by) return;
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const doRef = str(b["doRef"]);
+    if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
+    await run(reply, () => markResend(db, { doRef, reason: str(b["reason"]), by }));
+    if (!reply.sent) return { ok: true };
+  });
+
+  /** "Prioritas Manager". */
+  app.post("/api/kd/priority", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["manager"]))) return;
+    const by = needActor(req, reply);
+    if (!by) return;
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const doRef = str(b["doRef"]);
+    if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
+    await run(reply, () => setPriority(db, { doRef, on: b["on"] !== false, by }));
+    if (!reply.sent) return { ok: true };
+  });
+
+  /** "Perubahan Pengiriman Terbaru": the full list, never cut off. */
+  app.get("/api/kd/feed", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    const q = req.query as { days?: string; all?: string };
+    const days = Math.min(Math.max(Number(q.days) || 7, 1), 90);
+    return { feed: await changeFeed(db, days, q.all !== "1") };
+  });
+
+  app.post("/api/kd/feed/seen", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    const by = needActor(req, reply);
+    if (!by) return;
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const ids = b["all"] === true ? "all" : Array.isArray(b["ids"]) ? (b["ids"] as unknown[]).map(String) : [];
+    return { ok: true, n: await markSeen(db, ids, by) };
+  });
+
+  /** "Cek status DO": any DO by DO, SO, customer or driver. */
+  app.get("/api/kd/find", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["admin", "manager", "sales"]))) return;
+    const q = str((req.query as { q?: unknown }).q) ?? "";
+    return { rows: await findDo(db, q, wibDate(new Date())) };
+  });
+
+  /** The dashboard's extras: today's gate activity, SPB counts, Excel fallbacks, unseen changes. */
+  app.get("/api/kd/dash", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["manager", "admin"]))) return;
+    const today = wibDate(new Date());
+    const q = str((req.query as { date?: unknown }).date);
+    const date = q && ISO.test(q) ? q : today;
+    const [trips, spb, imports, feed] = await Promise.all([tripsOn(db, date), spbList(db, today), importLog(db, 30), changeFeed(db, 7, true)]);
+    return { date, trips, spb: { counts: spb.counts, outstanding: spb.outstanding }, imports, feed };
+  });
+
+  app.get("/api/kd/metrics", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["manager"]))) return;
+    const today = wibDate(new Date());
+    const q = req.query as { from?: string; to?: string };
+    const to = q.to && ISO.test(q.to) ? q.to : today;
+    const from = q.from && ISO.test(q.from) && q.from <= to ? q.from : addDaysIso(to, -29);
+    return metrics(db, from, to, today);
+  });
+
+  /** Excel exports: do (DO list), bulanan (Rekap DO Bulanan), trip (Rekap trip per supir/vendor, without costs). */
+  app.get("/api/kd/export", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    const q = req.query as { kind?: string; from?: string; to?: string };
+    const kind = (["do", "bulanan", "trip"].includes(q.kind ?? "") ? q.kind : "do") as ExportKind;
+    const today = wibDate(new Date());
+    const to = q.to && ISO.test(q.to) ? q.to : today;
+    const from = q.from && ISO.test(q.from) && q.from <= to ? q.from : to;
+    if (addDaysIso(from, 92) < to) return reply.code(400).send({ error: "Rentang paling lama 3 bulan." });
+    const { file, buf } = await exportXlsx(db, kind, from, to);
+    return reply
+      .header("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      .header("content-disposition", `attachment; filename="${file}"`)
+      .header("cache-control", "no-store")
+      .send(buf);
+  });
+
   // ── Accounting: SPB ────────────────────────────────────────────────────────
 
   app.get("/api/kd/spb", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    if (!(await role(db, req, reply, ["accounting", "manager"]))) return;
+    if (!(await role(db, req, reply, ["accounting", "manager", "admin"]))) return;
     const today = wibDate(new Date());
     return { today, ...(await spbList(db, today)) };
+  });
+
+  /** The admin hands the paper SPBs to the office: "SPB dikirim pabrik". */
+  app.post("/api/kd/spb/sent", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["admin"]))) return;
+    const by = needActor(req, reply);
+    if (!by) return;
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const refs = Array.isArray(b["doRefs"]) ? (b["doRefs"] as unknown[]).filter((x): x is string => typeof x === "string").slice(0, 300) : [];
+    const n = await run(reply, () => spbSent(db, refs, b["sent"] !== false, by));
+    if (n !== undefined) return { ok: true, n };
   });
 
   app.post("/api/kd/spb", async (req, reply) => {
@@ -367,7 +494,7 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const doRef = str(b["doRef"]);
     if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
-    await run(reply, () => spbReceive(db, doRef, b["received"] !== false, by));
+    await run(reply, () => spbReceive(db, doRef, b["received"] !== false, by, str(b["receiverName"])));
     if (!reply.sent) return { ok: true };
   });
 
@@ -395,7 +522,9 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     if (!g) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const ids = Array.isArray(b["planIds"]) ? (b["planIds"] as unknown[]).map(String) : [];
-    const r = await run(reply, () => gateExit(db, { guard: g, planIds: ids, plate: str(b["plate"]), driver: str(b["driver"]), now: new Date() }));
+    const r = await run(reply, () =>
+      gateExit(db, { guard: g, planIds: ids, plate: str(b["plate"]), driver: str(b["driver"]), reason: str(b["reason"]), now: new Date() }),
+    );
     if (r) {
       req.log.info({ guard: g.name, n: r.length }, "kontrol: gate exit");
       return { ok: true, results: r };

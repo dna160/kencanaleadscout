@@ -156,6 +156,8 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
   async function cleanup(): Promise<void> {
     await db`delete from kd_plan_log where do_ref like ${`${P}%`} or plan_id in (select id from kd_plan where no_do like ${`%${P}%`})`;
     await db`delete from kd_spb where no_do like ${`%${P}%`}`;
+    await db`delete from kd_trips where guard_name like ${`${P}%`} or driver like ${`${P}%`}`;
+    await db`delete from kd_import_log where by_name = ${BY}`;
     await db`delete from kd_plan where no_do like ${`%${P}%`}`;
     await db`delete from kd_manual_do where no_do like ${`%${P}%`}`;
     await db`delete from kd_drivers where name like ${`${P}%`}`;
@@ -203,8 +205,12 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
   const save = (doRef: string, f: Partial<Parameters<typeof plan.savePlan>[1]> = {}) =>
     plan.savePlan(db, { doRef, date: today(), mode: "antar", driver: `${P} Udin`, plate: "B 2301 KCN", trip: 1, by: BY, now: new Date(), ...f });
   const planId = async (doRef: string) => (await db<{ id: string }[]>`select id::text from kd_plan where do_ref = ${doRef}`)[0]!.id;
-  const exit = async (doRef: string, f: { plate?: string; driver?: string; now?: Date } = {}) =>
-    gate.gateExit(db, { guard: { ...guard, active: true } as never, planIds: [await planId(doRef)], plate: f.plate, driver: f.driver, now: f.now ?? new Date() });
+  const exit = async (doRef: string | string[], f: { plate?: string; driver?: string; reason?: string; now?: Date } = {}) =>
+    gate.gateExit(db, {
+      guard: { ...guard, active: true } as never,
+      planIds: await Promise.all((Array.isArray(doRef) ? doRef : [doRef]).map(planId)),
+      plate: f.plate, driver: f.driver, reason: f.reason, now: f.now ?? new Date(),
+    });
   // Delivery messages only: the SO confirmation (PRD §21.1) also goes out first.
   const sentTo = (n: string) => ch.sent.filter((m) => m.to === n && !m.text.includes("sudah kami konfirmasi"));
   const ledger = async (so: string) =>
@@ -469,5 +475,164 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     await gate.spbReceive(db, o.doId, false, "Finance");
     l = await gate.spbList(db, today());
     expect(l.outstanding.map((x) => x.do_ref)).toContain(o.doId);
+  });
+  // ── Revised §23 (13 Dec 2026) ───────────────────────────────────────────────
+
+  it("D16 · Perlu dikirim ulang: back to the queue; re-planned → 'Pengiriman ulang … dijadwalkan'; it can leave again", async () => {
+    const o = await seed("rs", today());
+    await save(o.doId);
+    await disp.dispatchOnce(deps());
+    await exit(o.doId);
+    await disp.dispatchOnce(deps()); // "sedang dikirim" for the first trip
+    await expect(plan.markResend(db, { doRef: o.doId, reason: "", by: BY })).rejects.toThrow(/alasan/i);
+    await plan.markResend(db, { doRef: o.doId, reason: "ditolak pelanggan (warna salah)", by: BY });
+    let q = (await plan.queue(db, today())).find((r) => r.do_ref === o.doId)!;
+    expect(q).toMatchObject({ status: "resend", resend_n: 1 });
+    // The customer is asked "sudah sampai mana?" in between: in process again.
+    expect((await reply.statusLines(db, o.so, today())).join("\n")).toContain("sedang kami proses");
+
+    const before = sentTo(o.phone).length;
+    expect((await save(o.doId, { date: plus(1), reason: "kirim ulang" })).told).toBe("scheduled");
+    await disp.dispatchOnce(deps());
+    const m = sentTo(o.phone);
+    expect(m).toHaveLength(before + 1);
+    expect(m.at(-1)!.text).toContain(`Pengiriman ulang pesanan *${o.so}* dijadwalkan keluar dari pabrik kami pada ${formatDateId(plus(1))}.`);
+    // The same re-send planned again on its date: no second fresh message.
+    expect((await save(o.doId, { date: plus(1), driver: `${P} Bowo` })).told).toBeNull();
+
+    await db`update kd_plan set plan_date = ${today()} where do_ref = ${o.doId}`;
+    const r = await exit(o.doId);
+    expect(r[0]!.notify).toBe(true);
+    q = (await plan.queue(db, today())).find((x) => x.do_ref === o.doId)!;
+    expect(q.status).toBe("out");
+    const feed = await plan.changeFeed(db, 1, true);
+    expect(feed.find((f) => f.do_ref === o.doId && f.to_v === "perlu dikirim ulang")?.reason).toBe("ditolak pelanggan (warna salah)");
+  });
+
+  it("D17 · app courier: no plate in the plan; the guard must type it; typing it is not a correction", async () => {
+    const o = await seed("app", today());
+    await save(o.doId, { driver: "Aplikasi2", plate: "B 2309 KCN" });
+    const [p] = await db<{ vehicle_plate: string | null }[]>`select vehicle_plate from kd_plan where do_ref = ${o.doId}`;
+    expect(p!.vehicle_plate).toBeNull();
+    const t = (await gate.gateList(db, today())).find((x) => x.dos.some((d) => d.do_ref === o.doId))!;
+    expect(t.driverKind).toBe("app");
+    await expect(exit(o.doId)).rejects.toThrow(/no\. polisi/);
+    await exit(o.doId, { plate: "B 2310 XYZ" });
+    const log = await plan.planLog(db, o.doId);
+    expect(log.find((l) => l.field === "plat")).toMatchObject({ from_v: null, to_v: "B 2310 XYZ" });
+    // Not in the change feed (feed = changes of a value already planned).
+    expect((await plan.changeFeed(db, 1, false)).some((f) => f.do_ref === o.doId && f.field === "plat")).toBe(false);
+    await db`delete from kd_drivers where name = 'Aplikasi2'`;
+  });
+
+  it("drivers: a usual truck fills the plate; D18: no cost is planned; changes carry a reason into the feed", async () => {
+    const d = await plan.ensureDriver(db, `${P} Jainur`, "0812-1111-2222");
+    await db`update kd_drivers set default_plate = 'B 2311 KCN', kind = 'hired', vendor = 'CV Maju' where id = ${d.id}`;
+    const o = await seed("dp", today());
+    await save(o.doId, { driver: `${P} Jainur`, plate: null });
+    const [p] = await db<{ vehicle_plate: string | null; biaya: string | null }[]>`select vehicle_plate, biaya::text from kd_plan where do_ref = ${o.doId}`;
+    expect(p).toEqual({ vehicle_plate: "B 2311 KCN", biaya: null });
+    await save(o.doId, { driver: `${P} Udin`, plate: "B 2301 KCN", reason: "Jainur izin sakit" });
+    const f = (await plan.changeFeed(db, 1, true)).filter((x) => x.do_ref === o.doId);
+    expect(f.find((x) => x.field === "driver")).toMatchObject({ from_v: `${P} Jainur`, to_v: `${P} Udin`, reason: "Jainur izin sakit" });
+    expect(await plan.markSeen(db, f.map((x) => x.id), "Manager")).toBe(f.length);
+    expect((await plan.changeFeed(db, 1, true)).some((x) => x.do_ref === o.doId)).toBe(false);
+    expect((await plan.changeFeed(db, 1, false)).find((x) => x.do_ref === o.doId && x.field === "driver")?.seen_by).toBe("Manager");
+  });
+
+  it("gate: a correction is logged with the guard's reason; one press per truck is one trip with DOs, sheets and m²", async () => {
+    const a = await seed("t1", today());
+    const b = await seed("t2", today());
+    await save(a.doId);
+    await save(b.doId);
+    await exit([a.doId, b.doId], { plate: "B 2302 KCN", reason: "truk diganti" });
+    const log = await plan.planLog(db, a.doId);
+    expect(log.find((l) => l.field === "plat")).toMatchObject({ from_v: "B 2301 KCN", to_v: "B 2302 KCN", reason: "truk diganti" });
+    const trips = await gate.tripsOn(db, today());
+    const mine = trips.filter((t) => t.guard_name === guard.name);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ plate: "B 2302 KCN", driver: `${P} Udin`, n_do: 2, sheets: 0 });
+    expect(mine[0]!.dos).toContain(a.sjNo);
+    // Undo one DO: the trip keeps the other; undo both: the trip is gone.
+    const [dA] = await db<{ id: string }[]>`select id::text from notify_departures where do_id = ${a.doId} and undone_at is null`;
+    const [dB] = await db<{ id: string }[]>`select id::text from notify_departures where do_id = ${b.doId} and undone_at is null`;
+    await gate.gateUndo(db, dA!.id, guard.name);
+    expect((await gate.tripsOn(db, today())).find((t) => t.id === mine[0]!.id)?.n_do).toBe(1);
+    await gate.gateUndo(db, dB!.id, guard.name);
+    expect((await gate.tripsOn(db, today())).some((t) => t.id === mine[0]!.id)).toBe(false);
+  });
+
+  it("SPB: 'SPB dikirim pabrik' by the admin, then received with the receiver's name; counts split", async () => {
+    const o = await seed("spb2", today());
+    await save(o.doId);
+    await exit(o.doId);
+    let l = await gate.spbList(db, today());
+    const base = l.counts;
+    expect(l.outstanding.find((x) => x.do_ref === o.doId)?.sent_from_factory_at).toBeNull();
+    expect(await gate.spbSent(db, [o.doId], true, BY)).toBe(1);
+    l = await gate.spbList(db, today());
+    expect(l.counts.sent).toBe(base.sent + 1);
+    expect(l.counts.notSent).toBe(base.notSent - 1);
+    expect(l.outstanding.find((x) => x.do_ref === o.doId)?.sent_by).toBe(BY);
+    await gate.spbReceive(db, o.doId, true, "Finance", "Bu Sari");
+    l = await gate.spbList(db, today());
+    expect(l.receivedToday.find((x) => x.do_ref === o.doId)).toMatchObject({ received_by: "Finance", receiver_name: "Bu Sari" });
+  });
+
+  it("Prioritas Manager on an unplanned DO; Cek status finds it with the gate exit and the guard", async () => {
+    const o = await seed("pr", today());
+    await plan.setPriority(db, { doRef: o.doId, on: true, by: "Manager" });
+    let q = (await plan.queue(db, today())).find((r) => r.do_ref === o.doId)!;
+    expect(q).toMatchObject({ status: "unplanned", priority: true });
+    await save(o.doId);
+    expect((await gate.gateList(db, today())).flatMap((t) => t.dos).find((d) => d.do_ref === o.doId)?.priority).toBe(true);
+    await exit(o.doId);
+    const f = await plan.findDo(db, o.sjNo, today());
+    expect(f).toHaveLength(1);
+    expect(f[0]).toMatchObject({ status: "out", out_by: guard.name, customer: "TOKO UJI KONTROL", priority: true });
+    expect(await plan.findDo(db, "ab", today())).toEqual([]);
+    q = (await plan.queue(db, today())).find((r) => r.do_ref === o.doId)!;
+    expect(q.status).toBe("out");
+  });
+
+  it("metrics and exports read the same data", async () => {
+    const rep = await import("../src/kontrol/reports.js");
+    const o = await seed("mx", today());
+    await save(o.doId);
+    await exit(o.doId);
+    const m = await rep.metrics(db, plus(-29), today(), today());
+    expect(m.onTime.out).toBeGreaterThanOrEqual(1);
+    expect(m.onTime.onFirstDate).toBeGreaterThanOrEqual(1);
+    expect(m.trips.find((t) => t.k === `${P} Udin`)).toMatchObject({ trips: 1, dos: 1 });
+    for (const kind of ["do", "bulanan", "trip"] as const) {
+      const x = await rep.exportXlsx(db, kind, today(), today());
+      const wb = XLSX.read(x.buf, { type: "buffer" });
+      const all = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n]!)).join("\n");
+      expect(all).toContain(kind === "trip" ? `${P} Udin` : o.sjNo);
+      expect(all.toLowerCase()).not.toContain("biaya");
+    }
+  });
+
+  it("D15 · Excel fallback: Terkirim rows skipped, Diambi = Diambil, no cost planned, the upload is logged", async () => {
+    const imp = await import("../src/kontrol/importExcel.js");
+    const a = await seed("x1", today());
+    const b = await seed("x2", today());
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["Nama Supir", "Status Pengiriman", "No Sales Order", "Nomor DO", "Qty Lembar", "Biaya Ekspedisi"],
+      [`${P} Eka`, "Belum keluar", a.so, a.sjNo, "10", "350000"],
+      ["Diambi", "Belum keluar", b.so, b.sjNo, "4", "0"],
+      [`${P} Eka`, "Terkirim", "", `0301 A-/${P}`, "3", "0"],
+    ]);
+    const wbk = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbk, ws, "S");
+    const buf = XLSX.write(wbk, { type: "buffer", bookType: "xlsx" }) as Buffer;
+    const res = await imp.applyImport(db, buf, today(), BY, new Date(), "rencana.xlsx");
+    expect(res.map((r) => r.ok)).toEqual([true, true, false]);
+    expect(res[2]!.error).toMatch(/Terkirim/);
+    const rows = await db<{ do_ref: string; mode: string; biaya: string | null }[]>`
+      select do_ref, mode, biaya::text from kd_plan where do_ref in (${a.doId}, ${b.doId}) order by do_ref`;
+    expect(rows.map((r) => [r.mode, r.biaya])).toEqual([["antar", null], ["diambil", null]]);
+    const log = await imp.importLog(db, 1);
+    expect(log.find((l) => l.by_name === BY)).toMatchObject({ file_name: "rencana.xlsx", rows_read: 3, rows_ok: 2 });
   });
 });

@@ -26,7 +26,7 @@ const SENT = ["sent", "queued", "stubbed"];
 
 /** The truck has left: the factory confirmed it on /kirim (PRD §22), on an erp_do_header row. */
 export const DEPARTED_SQL =
-  "exists (select 1 from notify_departures x where x.do_id = erp_do_header.id and x.undone_at is null)";
+  "exists (select 1 from notify_departures x where x.do_id = erp_do_header.id and x.undone_at is null and x.returned_at is null)";
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
 export class DispatchError extends Error {

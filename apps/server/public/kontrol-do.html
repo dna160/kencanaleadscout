@@ -129,11 +129,18 @@
       <div><label for="rDate">Tanggal rencana</label><input id="rDate" type="date" /></div>
       <div class="grow"><label for="rSearch">Cari</label><input id="rSearch" type="search" placeholder="No. DO, SO, pelanggan, driver…" /></div>
       <div class="seg" id="rFilter"><button data-f="todo" class="on">Belum</button><button data-f="date">Tanggal ini</button><button data-f="all">Semua</button></div>
+      <div><label for="rStatus">Status</label><select id="rStatus">
+        <option value="">Semua status</option><option value="belum">Belum keluar</option><option value="out">Terkirim</option>
+        <option value="resend">Perlu dikirim ulang</option><option value="nodriver">Tanpa supir</option><option value="cancelled">Dibatalkan</option>
+        <option value="unplanned">Belum direncanakan</option><option value="priority">Prioritas Manager</option></select></div>
     </div>
     <div class="bar">
       <button class="btn ghost sm" id="rManual" type="button">+ DO manual</button>
       <button class="btn ghost sm" id="rImport" type="button">Impor Excel</button>
       <button class="btn ghost sm" id="rLists" type="button">Driver &amp; truk</button>
+      <button class="btn ghost sm" id="rFeed" type="button">Perubahan</button>
+      <button class="btn ghost sm" id="rSpb" type="button">SPB dikirim pabrik</button>
+      <button class="btn ghost sm" id="rExport" type="button">Ekspor</button>
       <button class="btn ghost sm" id="rReload" type="button">Muat ulang</button>
     </div>
     <div id="rNote" class="note" hidden></div>
@@ -142,6 +149,7 @@
 
   <!-- Gerbang (satpam) -->
   <section id="v-gerbang" class="narrow" style="margin:0 auto" hidden>
+    <div class="card" id="gHello" style="font-weight:700;font-size:16px" hidden></div>
     <div class="note">Tekan <b>Keluar</b> hanya setelah truk <b>benar-benar keluar gerbang</b>. Pelanggan dikabari "sedang dikirim" beberapa menit kemudian; selama itu masih bisa dibatalkan.</div>
     <div id="gList"></div>
   </section>
@@ -150,9 +158,13 @@
   <section id="v-dashboard" hidden>
     <div class="bar">
       <div><label for="dDate">Tanggal</label><input id="dDate" type="date" /></div>
-      <div class="seg" id="dTab"><button data-t="queue" class="on">Antrean</button><button data-t="driver">Per driver</button><button data-t="day">Riwayat tanggal</button><button data-t="guards">Satpam</button></div>
+      <div class="seg" id="dTab" style="overflow-x:auto;max-width:100%"><button data-t="queue" class="on">Antrean</button><button data-t="driver">Per driver</button><button data-t="day">Riwayat tanggal</button><button data-t="gate">Pintu keluar</button><button data-t="feed">Perubahan</button><button data-t="metrics">Metrik</button><button data-t="guards">Satpam</button></div>
+      <button class="btn ghost sm" id="dExport" type="button">Ekspor</button>
       <button class="btn ghost sm" id="dReload" type="button">Muat ulang</button>
     </div>
+    <form class="bar" id="dFindForm"><div class="grow"><label for="dFind">Cek status DO</label><input id="dFind" type="search" placeholder="No. DO, SO, pelanggan, atau driver (min. 3 huruf)" /></div><button class="btn ghost" type="submit">Cari</button></form>
+    <div id="dFindOut"></div>
+    <div id="dNote"></div>
     <div class="kpi" id="dKpi"></div>
     <div id="dBody"></div>
   </section>
@@ -171,7 +183,10 @@
   <!-- SPB (accounting) -->
   <section id="v-spb" hidden>
     <div class="kpi" id="pKpi"></div>
-    <div class="bar"><div class="grow"><label for="pSearch">Cari</label><input id="pSearch" type="search" placeholder="No. DO, SO, pelanggan, driver…" /></div></div>
+    <div class="bar">
+      <div class="grow"><label for="pReceiver">Nama penerima (opsional, untuk semua centang)</label><input id="pReceiver" maxlength="60" autocomplete="off" /></div>
+      <div class="grow"><label for="pSearch">Cari</label><input id="pSearch" type="search" placeholder="No. DO atau pelanggan…" /></div>
+    </div>
     <div id="pList"></div>
   </section>
 </main>
@@ -196,7 +211,7 @@
   <div id="pAntar" class="grid">
     <div class="fld"><label for="pDriver">Driver</label><input id="pDriver" list="dlDrivers" autocomplete="off" placeholder="Kosongkan bila belum ada" /></div>
     <div class="fld"><label for="pPhone">HP driver</label><input id="pPhone" type="tel" inputmode="tel" autocomplete="off" placeholder="0812-…" /></div>
-    <div class="fld"><label for="pPlate">No. polisi</label><input id="pPlate" list="dlVehicles" autocomplete="off" placeholder="B 9012 KCN" /></div>
+    <div class="fld"><label for="pPlate">No. polisi</label><input id="pPlate" list="dlVehicles" autocomplete="off" placeholder="B 9012 KCN" /><div class="muted" id="pPlateHint" hidden>Kurir aplikasi: plat diisi satpam di gerbang.</div></div>
     <div class="fld"><label for="pTrip">Rit</label><select id="pTrip"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
   </div>
   <div id="pEks" class="grid" hidden>
@@ -204,8 +219,8 @@
     <div class="fld"><label for="pEksContact">Kontak ekspedisi (opsional)</label><input id="pEksContact" autocomplete="off" /></div>
   </div>
   <div class="grid">
-    <div class="fld"><label for="pBiaya">Biaya (opsional)</label><input id="pBiaya" inputmode="numeric" autocomplete="off" placeholder="Rp" /></div>
     <div class="fld"><label for="pNote">Catatan (opsional)</label><input id="pNote" autocomplete="off" maxlength="200" /></div>
+    <div class="fld" id="pReasonFld" hidden><label for="pReason">Alasan perubahan</label><input id="pReason" autocomplete="off" maxlength="200" placeholder="mis. truk rusak, supir izin" /></div>
   </div>
   <p class="muted" id="planTell" style="margin:12px 0 0"></p>
   <div class="err" id="planErr" hidden></div>
@@ -235,7 +250,8 @@
 
 <dialog id="importDlg" class="wide"><div class="dlg">
   <h3>Impor Excel rencana</h3>
-  <div class="muted">File rencana harian dari grup HO. Baris dicocokkan dengan DO di Selaras; yang tidak ada dibuat sebagai DO manual.</div>
+  <div class="note" style="margin-top:8px">Cadangan darurat saja: pakai hanya bila Selaras atau mirror bermasalah. Setiap impor dicatat dan tampil di Dashboard.</div>
+  <div class="muted">Format Excel Kontrol DO. Baris dicocokkan dengan DO di Selaras; yang tidak ada dibuat sebagai DO manual. Biaya tidak dipakai.</div>
   <div class="bar" style="margin-top:12px">
     <div><label for="iDate">Tanggal rencana</label><input id="iDate" type="date" /></div>
     <div class="grow"><label for="iFile">File (.xlsx)</label><input id="iFile" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" /></div>
@@ -251,7 +267,16 @@
   <div class="grid" style="align-items:start">
     <div>
       <h2>Driver</h2>
-      <form class="bar" id="drvForm"><div class="grow"><input id="drvName" placeholder="Nama" required /></div><div class="grow"><input id="drvPhone" placeholder="HP" type="tel" /></div><button class="btn sm" type="submit">Simpan</button></form>
+      <form id="drvForm">
+        <div class="grid">
+          <div><label for="drvName">Nama</label><input id="drvName" required maxlength="60" /></div>
+          <div><label for="drvKind">Jenis</label><select id="drvKind"><option value="inhouse">In house</option><option value="hired">Ekspedisi (truk sewa)</option><option value="app">Kurir aplikasi</option></select></div>
+          <div><label for="drvPhone">HP</label><input id="drvPhone" type="tel" /></div>
+          <div><label for="drvPlate">Plat biasa</label><input id="drvPlate" list="dlVehicles" autocomplete="off" /></div>
+          <div><label for="drvVendor">Vendor (truk sewa)</label><input id="drvVendor" maxlength="80" /></div>
+        </div>
+        <div class="bar" style="margin-top:8px"><button class="btn sm" type="submit">Simpan driver</button><span class="muted">Nama yang sama = ubah data driver itu.</span></div>
+      </form>
       <div id="drvList"></div>
     </div>
     <div>
@@ -286,10 +311,43 @@
     <div class="fld"><label for="ePlate">No. polisi truk</label><input id="ePlate" autocomplete="off" /></div>
     <div class="fld"><label for="eDriver">Driver</label><input id="eDriver" autocomplete="off" /></div>
   </div>
-  <div class="muted" style="margin-top:6px">Ubah bila berbeda dari rencana; perubahan tercatat atas nama Anda.</div>
+  <div class="muted" style="margin-top:6px" id="eHint">Ubah bila berbeda dari rencana; perubahan tercatat atas nama Anda.</div>
+  <div class="fld" id="eReasonFld" hidden><label for="eReason">Alasan perubahan (wajib)</label><input id="eReason" autocomplete="off" maxlength="200" placeholder="mis. truk diganti, supir izin" /></div>
   <label class="gatechk"><input type="checkbox" id="eSure" /> Truk sudah keluar gerbang</label>
   <div class="err" id="exitErr" hidden></div>
   <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" id="exitGo" type="submit" disabled>Keluar</button></div>
+</form></dialog>
+
+<dialog id="feedDlg" class="wide"><div class="dlg">
+  <h3>Perubahan pengiriman terbaru</h3>
+  <div class="bar" style="margin-top:8px">
+    <label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="fAll" /> Tampilkan yang sudah dilihat</label>
+    <button class="btn ghost sm" id="fSeenAll" type="button">Tandai semua sudah dilihat</button>
+  </div>
+  <div id="feedBody" class="scroll"></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Tutup</button></div>
+</div></dialog>
+
+<dialog id="spbDlg" class="wide"><div class="dlg">
+  <h3>SPB dikirim pabrik</h3>
+  <div class="muted">Centang SPB yang kertasnya dikirim ke kantor hari ini, lalu tekan tombolnya.</div>
+  <div id="spbBody" style="margin-top:10px"></div>
+  <div class="err" id="spbErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Tutup</button><button class="btn go" id="spbSend" type="button">SPB dikirim pabrik</button></div>
+</div></dialog>
+
+<dialog id="exportDlg"><form class="dlg" id="exportForm" method="dialog">
+  <h3>Ekspor Excel</h3>
+  <div class="fld"><label for="xKind">Laporan</label><select id="xKind">
+    <option value="do">Daftar DO (rencana &amp; status)</option>
+    <option value="bulanan">Rekap DO Bulanan</option>
+    <option value="trip">Rekap trip per supir / vendor (tanpa biaya)</option></select></div>
+  <div class="grid">
+    <div class="fld"><label for="xFrom">Dari</label><input id="xFrom" type="date" required /></div>
+    <div class="fld"><label for="xTo">Sampai</label><input id="xTo" type="date" required /></div>
+  </div>
+  <div class="err" id="xErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" type="submit">Unduh</button></div>
 </form></dialog>
 
 <div class="toast" id="toast" hidden></div>
@@ -414,14 +472,19 @@
 
   // ── Shared row rendering ──────────────────────────────────────────────────
   const MODE_LABEL = { antar: "Antar", diambil: "Diambil", ekspedisi: "Ekspedisi" };
+  const noDriver = (r) => r.status === "planned" && r.mode === "antar" && !r.driver_name && !r.vehicle_plate;
   function planChip(r) {
+    if (r.status === "cancelled") return `<span class="chip">Dibatalkan</span>`;
+    if (r.status === "resend") return `<span class="chip neg">Perlu dikirim ulang${r.resend_n > 1 ? ` (${r.resend_n}×)` : ""}</span>`;
+    if (noDriver(r)) return `<span class="chip neg">${esc(day(r.plan_date))} · Tanpa supir</span>`;
     if (r.status === "out") return `<span class="chip ok">Keluar ${esc(hm(r.out_at))}${r.out_by ? ` · ${esc(r.out_by)}` : ""}</span>`;
     if (r.status === "delayed") return `<span class="chip wait">Ditunda${r.plan_date ? ` ke ${esc(day(r.plan_date))}` : ", tanggal belum pasti"}</span>`;
     if (r.status === "planned") {
       const who = r.mode === "antar"
         ? [r.driver_name || "driver belum ada", r.vehicle_plate, r.trip > 1 ? `rit ${r.trip}` : null].filter(Boolean).join(" · ")
         : r.mode === "ekspedisi" ? (r.ekspedisi_name || "ekspedisi") : "diambil pelanggan";
-      return `<span class="chip info">${esc(day(r.plan_date))} · ${esc(MODE_LABEL[r.mode])}: ${esc(who)}</span>`;
+      const app = r.mode === "antar" && r.driver_kind === "app" && !r.vehicle_plate ? " · plat diisi di gerbang" : "";
+      return `<span class="chip info">${esc(day(r.plan_date))} · ${esc(MODE_LABEL[r.mode])}: ${esc(who)}${app}</span>${r.resend_n ? `<span class="chip wait">Pengiriman ulang</span>` : ""}`;
     }
     return `<span class="chip neg">Belum direncanakan</span>`;
   }
@@ -429,7 +492,7 @@
   const msgChip = (r) => r.source === "manual" ? `<span class="chip">DO manual: tanpa WhatsApp</span>` : r.msg_status ? `<span class="chip">Pesan: ${esc(MSG[r.msg_status] || r.msg_status)}</span>` : "";
   function ageText(r) {
     if (r.age_days == null) return "";
-    if (r.status !== "unplanned" && r.status !== "delayed") return "";
+    if (!["unplanned", "delayed", "resend"].includes(r.status)) return "";
     return r.age_days > 0 ? `<span class="late">${r.age_days} hari</span>` : "hari ini";
   }
   function doBlock(r, extra = "") {
@@ -438,7 +501,7 @@
       <div class="cust">${esc(r.customer || "-")}</div>
       ${r.address ? `<div class="addr">${esc(r.address)}</div>` : ""}
       <div class="meta">${[qty(r), r.items ? esc(r.items) : "", r.sj_date ? `DO ${esc(day(r.sj_date))}` : "", ageText(r), r.sales ? `Sales: ${esc(r.sales)}` : ""].filter(Boolean).join(" · ")}</div>
-      <div style="margin-top:6px">${planChip(r)}${msgChip(r)}${r.driver_change ? `<span class="chip neg">Driver berubah ${esc(r.driver_change)}</span>` : ""}</div>
+      <div style="margin-top:6px">${r.priority ? `<span class="chip neg">Prioritas Manager</span>` : ""}${planChip(r)}${msgChip(r)}${r.driver_change ? `<span class="chip neg">Driver berubah ${esc(r.driver_change)}</span>` : ""}</div>
       ${r.note ? `<div class="meta">Catatan: ${esc(r.note)}</div>` : ""}
       ${extra}
     </div>`;
@@ -468,34 +531,61 @@
   function renderRencana() {
     const date = $("rDate").value;
     const q = $("rSearch").value.trim().toLowerCase();
-    const rows = Q.rows.filter((r) => match(r, q));
+    const st = $("rStatus").value;
+    const byStatus = (r) => !st || (st === "belum" ? r.status === "planned" : st === "nodriver" ? noDriver(r) : st === "priority" ? r.priority : r.status === st);
+    const rows = Q.rows.filter((r) => match(r, q) && byStatus(r));
+    const prio = (a, b) => (b.priority ? 1 : 0) - (a.priority ? 1 : 0);
+    const resend = rows.filter((r) => r.status === "resend").sort((a, b) => prio(a, b) || (b.age_days ?? 0) - (a.age_days ?? 0));
     const todo = rows.filter((r) => r.status === "unplanned" || r.status === "delayed")
-      .sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0));
+      .sort((a, b) => prio(a, b) || (b.age_days ?? 0) - (a.age_days ?? 0));
+    const cancelled = rows.filter((r) => r.status === "cancelled");
     const onDate = rows.filter((r) => r.status === "planned" && r.plan_date === date);
     const other = rows.filter((r) => r.status === "planned" && r.plan_date !== date);
     const out = rows.filter((r) => r.status === "out");
     $("rNote").hidden = false;
-    $("rNote").innerHTML = `${todo.length} DO belum direncanakan · ${onDate.length} direncanakan ${esc(day(date))}. ` +
+    $("rNote").innerHTML = `${todo.length} DO belum direncanakan · ${resend.length} perlu dikirim ulang · ${onDate.filter(noDriver).length} tanpa supir · ${onDate.length} direncanakan ${esc(day(date))}. ` +
       (MODE === "on" ? "Mode LIVE: pelanggan DO Selaras dikabari saat DO direncanakan (bila 'Dijadwalkan' sudah dari Kontrol DO)."
         : MODE === "shadow" ? "Mode SHADOW: contoh pesan hanya ke sales." : "Pesan WhatsApp mati.");
     const sec = (title, list, selectable) => !list.length ? "" : `<h2>${title} <span class="muted">(${list.length})</span></h2>
       <div class="card">${list.map((r) => `<div class="do" data-ref="${esc(r.do_ref)}">
         ${selectable && r.status !== "out" ? `<input type="checkbox" data-sel="${esc(r.do_ref)}" ${SEL.has(r.do_ref) ? "checked" : ""} aria-label="Pilih ${esc(r.no_do)}" />` : ""}
         ${doBlock(r, `<div class="acts">
-          ${r.status !== "out" ? `<button class="btn ghost sm" data-edit="${esc(r.do_ref)}" type="button">${r.status === "planned" ? "Ubah" : "Rencanakan"}</button>` : ""}
+          ${r.status !== "out" ? `<button class="btn ghost sm" data-edit="${esc(r.do_ref)}" type="button">${r.status === "planned" ? (noDriver(r) ? "Tentukan supir" : "Revisi") : r.status === "resend" ? "Rencanakan ulang" : "Rencanakan"}</button>` : ""}
+          ${r.status === "out" ? `<button class="btn ghost sm" data-resend="${esc(r.do_ref)}" type="button">Kirim ulang</button>` : ""}
+          ${r.status !== "out" && r.status !== "cancelled" ? `<button class="btn danger sm" data-batal="${esc(r.do_ref)}" type="button">Batalkan</button>` : ""}
           ${r.plan_id ? `<button class="btn ghost sm" data-log="${esc(r.do_ref)}" type="button">Riwayat</button>` : ""}
         </div>`)}
       </div>`).join("")}</div>`;
     let html = "";
-    if (rFilter === "todo") html = sec("Belum direncanakan (terlama dulu)", todo, true) + sec(`Direncanakan ${esc(day(date))}`, onDate, true);
-    else if (rFilter === "date") html = sec(`Direncanakan ${esc(day(date))}`, onDate, true) + sec(`Keluar`, out.filter((r) => r.plan_date === date || (r.out_at && r.out_at.slice(0, 10) === date)), false);
-    else html = sec("Belum direncanakan", todo, true) + sec(`Direncanakan ${esc(day(date))}`, onDate, true) + sec("Direncanakan tanggal lain", other, true) + sec("Sudah keluar", out, false);
+    const onDateSorted = onDate.slice().sort((a, b) => (noDriver(b) ? 1 : 0) - (noDriver(a) ? 1 : 0) || prio(a, b));
+    if (rFilter === "todo") html = sec("Perlu dikirim ulang", resend, true) + sec("Belum direncanakan (terlama dulu)", todo, true) + sec(`Direncanakan ${esc(day(date))}`, onDateSorted, true);
+    else if (rFilter === "date") html = sec(`Direncanakan ${esc(day(date))}`, onDateSorted, true) + sec(`Keluar`, out.filter((r) => r.plan_date === date || (r.out_at && r.out_at.slice(0, 10) === date)), false);
+    else html = sec("Perlu dikirim ulang", resend, true) + sec("Belum direncanakan", todo, true) + sec(`Direncanakan ${esc(day(date))}`, onDateSorted, true) + sec("Direncanakan tanggal lain", other, true) + sec("Sudah keluar", out, false) + sec("Dibatalkan", cancelled, false);
     $("rList").innerHTML = html || `<div class="card"><div class="empty">Tidak ada DO.</div></div>`;
     $("rList").querySelectorAll("[data-sel]").forEach((c) => c.addEventListener("change", () => { c.checked ? SEL.add(c.dataset.sel) : SEL.delete(c.dataset.sel); dock(); }));
     $("rList").querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => openPlan([b.dataset.edit])));
     $("rList").querySelectorAll("[data-log]").forEach((b) => b.addEventListener("click", () => openLog(b.dataset.log)));
+    wireRowActs($("rList"), () => Q);
     dock();
   }
+  // Kirim ulang (D16) and Batalkan, shared by Rencana and Dashboard.
+  function wireRowActs(root, data) {
+    root.querySelectorAll("[data-resend]").forEach((b) => b.addEventListener("click", async () => {
+      const r = data().rows.find((x) => x.do_ref === b.dataset.resend);
+      const reason = prompt(`${r.no_do} perlu dikirim ulang (barang kembali / ditolak)? Tulis alasannya:`);
+      if (!reason) return;
+      try { await post("/api/kd/resend", { doRef: r.do_ref, reason }); toast("Masuk antrean 'Perlu dikirim ulang'. Rencanakan ulang untuk mengabari pelanggan."); open(); }
+      catch (e) { if (!authFail(e)) toast(e.message); }
+    }));
+    root.querySelectorAll("[data-batal]").forEach((b) => b.addEventListener("click", async () => {
+      const r = data().rows.find((x) => x.do_ref === b.dataset.batal);
+      const reason = prompt(`Batalkan rencana ${r.no_do}? Tulis alasannya (pelanggan tidak dikabari):`);
+      if (reason === null) return;
+      try { await post("/api/kd/batal", { doRef: r.do_ref, reason: reason || null }); toast("Rencana dibatalkan."); open(); }
+      catch (e) { if (!authFail(e)) toast(e.message); }
+    }));
+  }
+  $("rStatus").addEventListener("change", () => Q && renderRencana());
   function dock() {
     $("dock").hidden = view !== "rencana" || !SEL.size;
     $("dockN").textContent = `${SEL.size} DO dipilih`;
@@ -525,14 +615,24 @@
     const selaras = rows.filter((r) => r.source === "selaras").length;
     const manual = rows.length - selaras;
     const noDriver = planMode === "antar" && !$("pDriver").value.trim() && !$("pPlate").value.trim();
+    const resendN = rows.filter((r) => r.status === "resend" && r.source === "selaras").length;
     $("planTell").textContent = noDriver
-      ? "Tanpa driver atau truk, rencana disimpan tetapi pelanggan belum dikabari."
-      : `${selaras ? `${selaras} DO Selaras: pelanggan dikabari jadwalnya (bila "Dijadwalkan" sudah dari Kontrol DO); bila sudah pernah dikabari dan tanggalnya berubah, dikabari "jadwal berubah". ` : ""}${manual ? `${manual} DO manual: tanpa pesan.` : ""}`;
+      ? "Tanpa driver atau truk, rencana disimpan sebagai 'Tanpa supir' dan pelanggan belum dikabari."
+      : `${resendN ? `${resendN} DO dikirim ulang: pelanggan menerima "pengiriman ulang … dijadwalkan". ` : ""}${selaras ? `${selaras} DO Selaras: pelanggan dikabari jadwalnya (bila "Dijadwalkan" sudah dari Kontrol DO); bila sudah pernah dikabari dan tanggalnya berubah, dikabari "jadwal berubah". ` : ""}${manual ? `${manual} DO manual: tanpa pesan.` : ""}`;
   }
   ["pDriver", "pPlate"].forEach((id) => $(id).addEventListener("input", tellText));
+  const driverOf = (name) => (Q.drivers || []).find((x) => x.name.toLowerCase() === (name || "").trim().toLowerCase());
+  function driverHint() {
+    const d = driverOf($("pDriver").value);
+    const app = d?.kind === "app" || /^(aplikasi\s*\d*|deliveree)\b/i.test($("pDriver").value.trim());
+    $("pPlate").disabled = app; $("pPlateHint").hidden = !app;
+    if (app) $("pPlate").value = "";
+  }
   $("pDriver").addEventListener("change", () => {
-    const d = (Q.drivers || []).find((x) => x.name.toLowerCase() === $("pDriver").value.trim().toLowerCase());
+    const d = driverOf($("pDriver").value);
     if (d && d.phone_e164 && !$("pPhone").value) $("pPhone").value = local(d.phone_e164);
+    if (d && d.default_plate && !$("pPlate").value && d.kind !== "app") $("pPlate").value = d.default_plate;
+    driverHint(); tellText();
   });
   function openPlan(refs) {
     planRefs = refs;
@@ -549,8 +649,10 @@
     $("pTrip").value = String(base?.trip || 1);
     $("pEksName").value = base?.ekspedisi_name || "";
     $("pEksContact").value = base?.ekspedisi_contact || "";
-    $("pBiaya").value = base?.biaya ? String(Math.round(Number(base.biaya))) : "";
     $("pNote").value = base?.note || "";
+    $("pReason").value = "";
+    $("pReasonFld").hidden = !rows.some((r) => r.status === "planned");
+    driverHint();
     const guess = base?.mode || (/ambil/i.test(one?.cara_kirim || "") ? "diambil" : "antar");
     setMode(guess);
     $("planErr").hidden = true;
@@ -568,8 +670,8 @@
         trip: planMode === "antar" ? Number($("pTrip").value) : 1,
         ekspedisiName: planMode === "ekspedisi" ? $("pEksName").value.trim() || null : null,
         ekspedisiContact: planMode === "ekspedisi" ? $("pEksContact").value.trim() || null : null,
-        biaya: $("pBiaya").value.replace(/\D/g, "") || null,
         note: $("pNote").value.trim() || null,
+        reason: $("pReason").value.trim() || null,
       };
       const { results } = await post("/api/kd/plan", body);
       const bad = results.filter((r) => !r.ok);
@@ -583,7 +685,7 @@
       }
       toast(`${results.length - bad.length} DO direncanakan${told ? ` · ${told} pelanggan akan dikabari` : ""}.`);
       for (const r of results) if (r.ok) SEL.delete(r.doRef);
-      await loadRencana();
+      await open();
     } catch (e) {
       if (!authFail(e)) { $("planErr").hidden = false; $("planErr").textContent = e.message; }
     } finally { $("planSave").disabled = false; }
@@ -596,9 +698,9 @@
     $("logDlg").showModal();
     try {
       const { log } = await api("/api/kd/log?doRef=" + encodeURIComponent(doRef));
-      $("logBody").innerHTML = log.length ? `<table><tr><th>Waktu</th><th>Apa</th><th>Dari</th><th>Menjadi</th><th>Oleh</th></tr>${log.map((l) => `<tr>
+      $("logBody").innerHTML = log.length ? `<table><tr><th>Waktu</th><th>Apa</th><th>Dari</th><th>Menjadi</th><th>Oleh</th><th>Alasan</th></tr>${log.map((l) => `<tr>
         <td>${esc(new Date(l.at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</td>
-        <td>${esc(l.field)}</td><td>${esc(l.from_v ?? "-")}</td><td>${esc(l.to_v ?? "-")}</td><td>${esc(l.by_name ?? "-")}</td></tr>`).join("")}</table>`
+        <td>${esc(l.field)}</td><td>${esc(l.from_v ?? "-")}</td><td>${esc(l.to_v ?? "-")}</td><td>${esc(l.by_name ?? "-")}</td><td>${esc(l.reason ?? "")}</td></tr>`).join("")}</table>`
         : `<div class="empty">Belum ada perubahan.</div>`;
     } catch (e) { $("logBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   }
@@ -656,10 +758,18 @@
 
   // Drivers & trucks
   function renderLists() {
-    $("drvList").innerHTML = (Q.drivers || []).map((d) => `<div class="do"><div class="main"><b>${esc(d.name)}</b> <span class="muted">${esc(local(d.phone_e164) || "tanpa HP")}</span>${d.active ? "" : ' <span class="chip">nonaktif</span>'}</div>
+    const KIND = { inhouse: "In house", hired: "Ekspedisi (sewa)", app: "Kurir aplikasi" };
+    $("drvList").innerHTML = (Q.drivers || []).map((d) => `<div class="do"><div class="main"><b>${esc(d.name)}</b> <span class="chip">${esc(KIND[d.kind] || d.kind)}</span>
+      <div class="meta">${[local(d.phone_e164) || "tanpa HP", d.default_plate, d.vendor ? `vendor ${d.vendor}` : ""].filter(Boolean).map(esc).join(" · ")}</div>${d.active ? "" : ' <span class="chip">nonaktif</span>'}</div>
+      <button class="btn ghost sm" type="button" data-drvedit="${esc(d.name)}">Ubah</button>
       <button class="btn ghost sm" type="button" data-drv="${esc(d.name)}" data-on="${d.active ? "0" : "1"}">${d.active ? "Nonaktifkan" : "Aktifkan"}</button></div>`).join("") || `<div class="empty">Belum ada.</div>`;
     $("vehList").innerHTML = (Q.vehicles || []).map((v) => `<div class="do"><div class="main"><b>${esc(v.plate)}</b> <span class="muted">${v.owner === "hired" ? "sewa" : "milik sendiri"}</span>${v.active ? "" : ' <span class="chip">nonaktif</span>'}</div>
       <button class="btn ghost sm" type="button" data-veh="${esc(v.plate)}" data-owner="${esc(v.owner)}" data-on="${v.active ? "0" : "1"}">${v.active ? "Nonaktifkan" : "Aktifkan"}</button></div>`).join("") || `<div class="empty">Belum ada.</div>`;
+    $("drvList").querySelectorAll("[data-drvedit]").forEach((b) => b.addEventListener("click", () => {
+      const d = driverOf(b.dataset.drvedit);
+      $("drvName").value = d.name; $("drvKind").value = d.kind; $("drvPhone").value = local(d.phone_e164);
+      $("drvPlate").value = d.default_plate || ""; $("drvVendor").value = d.vendor || ""; $("drvName").focus();
+    }));
     $("drvList").querySelectorAll("[data-drv]").forEach((b) => b.addEventListener("click", async () => {
       try { const r = await post("/api/kd/drivers", { name: b.dataset.drv, active: b.dataset.on === "1" }); Q.drivers = r.drivers; setLists(Q); renderLists(); } catch (e) { toast(e.message); }
     }));
@@ -670,7 +780,11 @@
   $("rLists").addEventListener("click", () => { renderLists(); $("listsDlg").showModal(); });
   $("drvForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    try { const r = await post("/api/kd/drivers", { name: $("drvName").value, phone: $("drvPhone").value }); Q.drivers = r.drivers; setLists(Q); $("drvForm").reset(); renderLists(); }
+    try {
+      const r = await post("/api/kd/drivers", { name: $("drvName").value, phone: $("drvPhone").value, kind: $("drvKind").value,
+        defaultPlate: $("drvPlate").value, vendor: $("drvVendor").value });
+      Q.drivers = r.drivers; setLists(Q); $("drvForm").reset(); renderLists();
+    }
     catch (e) { toast(e.message); }
   });
   $("vehForm").addEventListener("submit", async (ev) => {
@@ -686,16 +800,25 @@
     G = await api("/api/kd/gate");
     TODAY = G.today;
     $("hdrSub").textContent = `Gerbang · ${G.guard}`;
+    $("gHello").hidden = false; $("gHello").textContent = `Selamat datang, ${G.guard}`;
     const waiting = G.trucks.map((t) => ({ ...t, dos: t.dos.filter((d) => d.status === "planned") })).filter((t) => t.dos.length);
     const outs = G.trucks.flatMap((t) => t.dos.filter((d) => d.status === "out").map((d) => ({ ...d, truck: t })));
-    const truckTitle = (t) => t.mode === "diambil" ? "Diambil pelanggan" : t.mode === "ekspedisi" ? `Ekspedisi ${t.ekspedisi || ""}` : `${t.plate || "Plat belum diisi"}${t.trip > 1 ? ` · rit ${t.trip}` : ""}`;
-    const truckWho = (t) => t.mode === "antar" ? `${t.driver || "Driver belum diisi"}${t.driverPhone ? ` · <a class="tel" href="tel:${esc(t.driverPhone)}">${esc(local(t.driverPhone))}</a>` : ""}` : "";
+    const truckTitle = (t) => t.mode === "diambil" ? "Diambil pelanggan" : t.mode === "ekspedisi" ? `Ekspedisi ${t.ekspedisi || ""}`
+      : !t.driver && !t.plate ? "Supir belum ditentukan"
+      : `${t.driver || "Supir belum ditentukan"}${t.trip > 1 ? ` · rit ${t.trip}` : ""}`;
+    const truckWho = (t) => t.mode !== "antar" ? "" : [
+      t.plate ? esc(t.plate) : t.driverKind === "app" ? "<b>Kurir aplikasi: isi plat saat keluar</b>" : t.driver ? "Plat belum diisi" : "",
+      t.driverPhone ? `<a class="tel" href="tel:${esc(t.driverPhone)}">${esc(local(t.driverPhone))}</a>` : "",
+    ].filter(Boolean).join(" · ");
     let html = `<h2>Menunggu keluar <span class="muted">(${waiting.reduce((n, t) => n + t.dos.length, 0)} DO)</span></h2>`;
     html += waiting.length ? waiting.map((t, i) => `<div class="card truck">
-        <h3>${esc(truckTitle(t))}</h3><div class="who">${truckWho(t)}</div>
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+          <div><h3>${esc(truckTitle(t))}</h3><div class="who">${truckWho(t)}</div></div>
+          <button class="btn ghost sm" type="button" data-all="${i}">Centang semua</button></div>
         ${t.dos.map((d) => `<label class="tick"><input type="checkbox" data-t="${i}" value="${esc(d.plan_id)}" checked />
-          <div><div class="sj" style="font-weight:800">${esc(d.no_do)}${d.plan_date < G.today ? ` <span class="chip wait">rencana ${esc(day(d.plan_date))}</span>` : ""}</div>
+          <div><div class="sj" style="font-weight:800">${esc(d.no_do)}${d.plan_date < G.today ? ` <span class="chip wait">pendingan ${esc(day(d.plan_date))}</span>` : ""}${d.priority ? ` <span class="chip neg">Prioritas</span>` : ""}${d.resend_n ? ` <span class="chip wait">kirim ulang</span>` : ""}</div>
           <div class="cust" style="font-weight:600">${esc(d.customer || "-")}</div>
+          ${d.address ? `<div class="muted">${esc(d.address)}</div>` : ""}
           <div class="muted">${[d.sheets ? `${d.sheets} lembar` : "", d.items ? esc(d.items) : ""].filter(Boolean).join(" · ")}</div></div></label>`).join("")}
         <div style="margin-top:10px"><button class="btn go big" type="button" data-exit="${i}">Keluar…</button></div>
       </div>`).join("") : `<div class="card"><div class="empty">Tidak ada truk yang menunggu keluar hari ini.</div></div>`;
@@ -708,6 +831,12 @@
         ${canUndo ? `<button class="btn danger sm" type="button" data-undo="${esc(d.departure_id)}">Batalkan</button>` : `<span class="chip ok">Keluar</span>`}</div>`;
     }).join("")}</div>` : `<div class="card"><div class="empty">Belum ada.</div></div>`;
     $("gList").innerHTML = html;
+    $("gList").querySelectorAll("[data-all]").forEach((b) => b.addEventListener("click", () => {
+      const boxes = [...$("gList").querySelectorAll(`input[data-t="${b.dataset.all}"]`)];
+      const on = !boxes.every((c) => c.checked);
+      boxes.forEach((c) => { c.checked = on; });
+      b.textContent = on ? "Centang semua" : "Hapus centang";
+    }));
     $("gList").querySelectorAll("[data-exit]").forEach((b) => b.addEventListener("click", () => {
       const t = waiting[Number(b.dataset.exit)];
       const ids = [...$("gList").querySelectorAll(`input[data-t="${b.dataset.exit}"]:checked`)].map((c) => c.value);
@@ -716,6 +845,12 @@
       $("exitWhat").textContent = `${truckTitle(t)} · ${ids.length} DO`;
       $("ePlate").value = t.plate || ""; $("eDriver").value = t.driver || "";
       $("ePlate").closest(".grid").hidden = t.mode !== "antar";
+      $("ePlate").required = t.mode === "antar";
+      $("ePlate").placeholder = t.driverKind === "app" ? "Ketik plat kendaraan kurir" : "B 9012 KCN";
+      $("eHint").textContent = t.mode !== "antar" ? "" : !t.plate
+        ? "Plat belum ada di rencana: ketik plat kendaraan yang keluar."
+        : "Ubah bila berbeda dari rencana; perubahan tercatat atas nama Anda.";
+      $("eReason").value = ""; reasonNeeded();
       $("eSure").checked = false; $("exitGo").disabled = true; $("exitErr").hidden = true;
       $("exitDlg").showModal();
     }));
@@ -724,6 +859,16 @@
       try { await post("/api/kd/gate/undo/" + b.dataset.undo, {}); toast("Dibatalkan."); loadGate(); } catch (e) { if (!authFail(e)) toast(e.message); }
     }));
   }
+  // A correction (not a plate typed for the first time) needs a reason (the change feed).
+  function reasonNeeded() {
+    const t = exitTruck?.t;
+    const need = Boolean(t && t.mode === "antar" && (
+      (t.plate && $("ePlate").value.trim().toUpperCase().replace(/\s+/g, " ") !== t.plate) ||
+      (t.driver && $("eDriver").value.trim() !== t.driver)));
+    $("eReasonFld").hidden = !need;
+    return need;
+  }
+  ["ePlate", "eDriver"].forEach((id) => $(id).addEventListener("input", reasonNeeded));
   $("eSure").addEventListener("change", () => { $("exitGo").disabled = !$("eSure").checked; });
   $("exitForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -733,8 +878,11 @@
       const t = exitTruck.t;
       const body = { planIds: exitTruck.ids };
       if (t.mode === "antar") {
+        if (!$("ePlate").value.trim()) { $("exitErr").hidden = false; $("exitErr").textContent = "Isi no. polisi kendaraan yang keluar."; $("exitGo").disabled = false; return; }
+        if (reasonNeeded() && !$("eReason").value.trim()) { $("exitErr").hidden = false; $("exitErr").textContent = "Tulis alasan perubahan plat / supir."; $("exitGo").disabled = false; return; }
         if ($("ePlate").value.trim() !== (t.plate || "")) body.plate = $("ePlate").value.trim();
         if ($("eDriver").value.trim() !== (t.driver || "")) body.driver = $("eDriver").value.trim();
+        if ($("eReason").value.trim()) body.reason = $("eReason").value.trim();
       }
       const r = await post("/api/kd/gate/exit", body);
       $("exitDlg").close();
@@ -748,47 +896,88 @@
 
   // ── Dashboard ─────────────────────────────────────────────────────────────
   let D = null;
+  let X = null; // /api/kd/dash extras
   let dTab = "queue";
   async function loadDash() {
     const date = $("dDate").value;
-    D = await api("/api/kd/queue" + (date ? "?date=" + date : ""));
+    [D, X] = await Promise.all([api("/api/kd/queue" + (date ? "?date=" + date : "")), api("/api/kd/dash" + (date ? "?date=" + date : ""))]);
     TODAY = D.today; MODE = D.mode;
     if (!$("dDate").value) $("dDate").value = D.date;
     if (dTab === "guards") D.guards = (await api("/api/kd/guards")).guards;
+    if (dTab === "metrics") D.metrics = await api("/api/kd/metrics");
+    if (dTab === "feed") D.feed = (await api("/api/kd/feed?days=30&all=1")).feed;
     renderDash();
   }
   function hoActs(r) {
-    if (r.status === "out" || r.status === "cancelled") return "";
+    if (r.status === "cancelled") return "";
+    if (r.status === "out") return `<div class="acts"><button class="btn ghost sm" type="button" data-resend="${esc(r.do_ref)}">Kirim ulang</button>
+      ${r.plan_id ? `<button class="btn ghost sm" type="button" data-log="${esc(r.do_ref)}">Riwayat</button>` : ""}</div>`;
     return `<div class="acts">
+      ${r.status === "resend" ? `<button class="btn go sm" type="button" data-replan="${esc(r.do_ref)}">Rencanakan ulang</button>` : ""}
+      ${noDriver(r) ? `<button class="btn go sm" type="button" data-replan="${esc(r.do_ref)}">Tentukan supir</button>` : ""}
       <button class="btn ghost sm" type="button" data-tunda="${esc(r.do_ref)}">Tunda</button>
-      ${r.plan_id && !(r.status === "planned" && r.plan_date === TODAY) ? `<button class="btn ghost sm" type="button" data-now="${esc(r.do_ref)}">Kirim hari ini</button>` : ""}
+      ${r.plan_id && r.status === "planned" && r.plan_date !== TODAY ? `<button class="btn ghost sm" type="button" data-now="${esc(r.do_ref)}">Kirim hari ini</button>` : ""}
+      <button class="btn ghost sm" type="button" data-prio="${esc(r.do_ref)}" data-on="${r.priority ? "0" : "1"}">${r.priority ? "Hapus prioritas" : "Prioritas"}</button>
       <button class="btn danger sm" type="button" data-batal="${esc(r.do_ref)}">Batalkan</button>
       ${r.plan_id ? `<button class="btn ghost sm" type="button" data-log="${esc(r.do_ref)}">Riwayat</button>` : ""}
     </div>`;
   }
+  const FIELD = { driver: "Supir", plat: "Plat", tanggal: "Tanggal", status: "Status", cara: "Cara", ekspedisi: "Ekspedisi" };
+  const at = (ts) => new Date(ts).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  function feedTable(feed, withSeen) {
+    if (!feed.length) return `<div class="empty">Tidak ada perubahan.</div>`;
+    return `<table><tr><th>Waktu</th><th>DO</th><th>Apa</th><th>Dari → menjadi</th><th>Oleh</th><th>Alasan</th>${withSeen ? "<th></th>" : ""}</tr>${feed.map((f) => `<tr>
+      <td>${esc(at(f.at))}</td><td>${esc(f.no_do)}</td><td>${esc(FIELD[f.field] || f.field)}</td>
+      <td>${esc(f.from_v ?? "-")} → <b>${esc(f.to_v ?? "-")}</b></td><td>${esc(f.by_name ?? "-")}</td><td>${esc(f.reason ?? "")}</td>
+      ${withSeen ? `<td>${f.seen_at ? `<span class="muted">dilihat ${esc(f.seen_by || "")}</span>` : `<button class="btn ghost sm" type="button" data-seen="${esc(f.id)}">Tandai sudah dilihat</button>`}</td>` : ""}</tr>`).join("")}</table>`;
+  }
+  async function seen(body) {
+    try { await post("/api/kd/feed/seen", body); toast("Ditandai sudah dilihat."); open(); if ($("feedDlg").open) loadFeed(); }
+    catch (e) { if (!authFail(e)) toast(e.message); }
+  }
   function renderDash() {
     const date = $("dDate").value;
     const rows = D.rows;
+    const prio = (a, b) => (b.priority ? 1 : 0) - (a.priority ? 1 : 0);
     const planned = rows.filter((r) => (r.status === "planned" || r.status === "out") && r.plan_date === date);
     const out = rows.filter((r) => r.status === "out" && r.plan_date === date);
-    const queue = rows.filter((r) => r.status === "unplanned").sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0));
+    const queue = rows.filter((r) => r.status === "unplanned").sort((a, b) => prio(a, b) || (b.age_days ?? 0) - (a.age_days ?? 0));
     const delayed = rows.filter((r) => r.status === "delayed");
+    const resend = rows.filter((r) => r.status === "resend").sort(prio);
+    const gantung = rows.filter((r) => noDriver(r)).sort((a, b) => prio(a, b) || (a.plan_date < b.plan_date ? -1 : 1));
+    const pending = rows.filter((r) => r.status === "planned" && r.plan_date && r.plan_date < date).sort((a, b) => prio(a, b) || (a.plan_date < b.plan_date ? -1 : 1));
+    const manual = rows.filter((r) => r.source === "manual" && r.status !== "cancelled");
+    const sc = X.spb.counts;
     $("dKpi").innerHTML = `
-      <div><div class="k">Rencana ${esc(day(date))}</div><div class="v">${planned.length}</div></div>
+      <div><div class="k">DO hari ini (${esc(day(date))})</div><div class="v">${planned.length}</div></div>
       <div><div class="k">Sudah keluar</div><div class="v">${out.length}</div></div>
       <div><div class="k">Belum keluar</div><div class="v">${planned.length - out.length}</div></div>
-      <div><div class="k">Antrean belum direncanakan</div><div class="v">${queue.length}</div></div>
-      <div><div class="k">Ditunda</div><div class="v">${delayed.length}</div></div>`;
-    const list = (title, l, acts) => !l.length ? "" : `<h2>${title} <span class="muted">(${l.length})</span></h2><div class="card">${l.map((r) => `<div class="do">${doBlock(r, acts ? hoActs(r) : "")}</div>`).join("")}</div>`;
+      <div><div class="k">Perlu dikirim ulang</div><div class="v">${resend.length}</div></div>
+      <div><div class="k">Dalam antrian (belum direncanakan)</div><div class="v">${queue.length}</div></div>
+      <div><div class="k">Ditunda</div><div class="v">${delayed.length}</div></div>
+      <div><div class="k">Belum ada supir</div><div class="v">${gantung.length}</div></div>
+      <div><div class="k">SPB belum diterima</div><div class="v">${sc.out}</div><div class="muted">${sc.notSent} belum dikirim pabrik · ${sc.sent} di jalan</div></div>`;
+    const notes = [];
+    if (X.imports.length) notes.push(`<b>Impor Excel darurat dipakai ${X.imports.length}× dalam 30 hari</b> (terakhir ${esc(at(X.imports[0].at))} oleh ${esc(X.imports[0].by_name || "-")}, ${X.imports[0].rows_ok}/${X.imports[0].rows_read} baris). Seharusnya rencana dibuat dari Selaras.`);
+    if (X.feed.length) notes.push(`${X.feed.length} perubahan pengiriman belum dilihat. <a href="#dashboard" data-gofeed="1">Lihat</a>`);
+    $("dNote").innerHTML = notes.map((n) => `<div class="note">${n}</div>`).join("");
+    const goFeed = $("dNote").querySelector("[data-gofeed]");
+    if (goFeed) goFeed.addEventListener("click", (ev) => { ev.preventDefault(); $("dTab").querySelector('[data-t="feed"]').click(); });
+    const list = (title, l, acts, sub = "") => !l.length ? "" : `<h2>${title} <span class="muted">(${l.length})</span></h2>${sub}<div class="card">${l.map((r) => `<div class="do">${doBlock(r, acts ? hoActs(r) : "")}</div>`).join("")}</div>`;
     let html = "";
     if (dTab === "queue") {
-      html = list("Belum direncanakan (terlama dulu)", queue, true) + list("Ditunda", delayed, true) +
-        list(`Direncanakan ${esc(day(date))}, belum keluar`, planned.filter((r) => r.status === "planned"), true);
+      html = list("Perlu dikirim ulang", resend, true) +
+        list("Dalam antrian — wajib ditindaklanjuti hari ini (terlama dulu)", queue, true) +
+        list("DO pendingan (rencana hari sebelumnya, belum keluar)", pending, true) +
+        list("DO gantung: belum ada supir", gantung, true) +
+        list("Ditunda", delayed, true) +
+        list(`Direncanakan ${esc(day(date))}, belum keluar`, planned.filter((r) => r.status === "planned" && !noDriver(r)), true) +
+        list("DO manual (tidak ada di Selaras: masukkan ke XTable)", manual, false, `<p class="muted">DO manual tidak mengabari pelanggan. Bila seri ini sebenarnya ada di XTable, masukkan di sana.</p>`);
       html ||= `<div class="card"><div class="empty">Antrean kosong.</div></div>`;
     } else if (dTab === "driver") {
       const groups = new Map();
       for (const r of planned) {
-        const k = r.mode === "antar" ? `${r.driver_name || "Driver belum ada"} · ${r.vehicle_plate || "plat belum ada"}${r.trip > 1 ? ` · rit ${r.trip}` : ""}`
+        const k = r.mode === "antar" ? `${r.driver_name || "Supir belum ditentukan"} · ${r.vehicle_plate || "plat belum ada"}${r.trip > 1 ? ` · rit ${r.trip}` : ""}`
           : r.mode === "ekspedisi" ? `Ekspedisi ${r.ekspedisi_name || ""}` : "Diambil pelanggan";
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k).push(r);
@@ -796,13 +985,30 @@
       html = [...groups.entries()].sort().map(([k, l]) => {
         const sheets = l.reduce((n, r) => n + (r.sheets || 0), 0);
         const m2 = l.reduce((n, r) => n + (Number(r.m2) || 0), 0);
-        const biaya = l.reduce((n, r) => n + (Number(r.biaya) || 0), 0);
-        return `<h2>${esc(k)} <span class="muted">(${l.length} DO · ${sheets} lembar · ${m2.toLocaleString("id-ID", { maximumFractionDigits: 1 })} m²${biaya ? ` · Rp ${biaya.toLocaleString("id-ID")}` : ""} · keluar ${l.filter((r) => r.status === "out").length}/${l.length})</span></h2>
+        return `<h2>${esc(k)} <span class="muted">(${l.length} DO · ${sheets} lembar · ${m2.toLocaleString("id-ID", { maximumFractionDigits: 1 })} m² · keluar ${l.filter((r) => r.status === "out").length}/${l.length})</span></h2>
           <div class="card">${l.map((r) => `<div class="do">${doBlock(r, hoActs(r))}</div>`).join("")}</div>`;
       }).join("") || `<div class="card"><div class="empty">Belum ada rencana untuk ${esc(day(date))}.</div></div>`;
     } else if (dTab === "day") {
-      html = list(`Keluar ${esc(day(date))}`, out, false) + list(`Direncanakan ${esc(day(date))}, belum keluar`, planned.filter((r) => r.status === "planned"), true);
+      html = list(`Keluar ${esc(day(date))}`, out, true) + list(`Direncanakan ${esc(day(date))}, belum keluar`, planned.filter((r) => r.status === "planned"), true);
       html ||= `<div class="card"><div class="empty">Tidak ada catatan untuk ${esc(day(date))}.</div></div>`;
+    } else if (dTab === "gate") {
+      const T = X.trips;
+      html = `<h2>Aktivitas pintu keluar ${esc(day(date))} <span class="muted">(${T.length} truk · ${T.reduce((n, t) => n + t.n_do, 0)} DO)</span></h2>` +
+        (T.length ? `<div class="card scroll"><table><tr><th>Jam</th><th>Supir / cara</th><th>Plat</th><th>DO</th><th>Lembar · m²</th><th>Satpam</th></tr>${T.map((t) => `<tr>
+          <td>${esc(hm(t.out_at))}</td><td>${esc(t.mode === "diambil" ? "Diambil" : t.mode === "ekspedisi" ? `Ekspedisi ${t.ekspedisi || ""}` : `${t.driver || "-"}${t.trip > 1 ? ` · rit ${t.trip}` : ""}`)}</td>
+          <td>${esc(t.plate || "-")}</td><td>${t.n_do} · <span class="muted">${esc(t.dos || "")}</span></td>
+          <td>${t.sheets} · ${Number(t.m2).toLocaleString("id-ID", { maximumFractionDigits: 1 })}</td><td>${esc(t.guard_name || "-")}</td></tr>`).join("")}</table></div>`
+          : `<div class="card"><div class="empty">Belum ada truk keluar.</div></div>`) +
+        `<h2>SPB belum diterima accounting <span class="muted">(${X.spb.outstanding.length})</span></h2>` +
+        (X.spb.outstanding.length ? `<div class="card scroll"><table><tr><th>DO</th><th>Pelanggan</th><th>Keluar</th><th>Umur</th><th>Status</th></tr>${X.spb.outstanding.map((r) => `<tr>
+          <td>${esc(r.no_do)}</td><td>${esc(r.customer || "-")}</td><td>${esc(at(r.expected_since))}</td>
+          <td class="${r.days_out > 2 ? "late" : ""}">${r.days_out} hari</td><td>${r.sent_from_factory_at ? `Sudah dikirim pabrik ${esc(at(r.sent_from_factory_at))}` : "Belum dikirim pabrik"}</td></tr>`).join("")}</table></div>`
+          : `<div class="card"><div class="empty">Semua SPB sudah diterima.</div></div>`);
+    } else if (dTab === "feed") {
+      html = `<div class="bar"><button class="btn ghost sm" type="button" id="dSeenAll">Tandai semua sudah dilihat</button><span class="muted">30 hari terakhir, semua baris.</span></div>
+        <div class="card scroll">${feedTable(D.feed || [], true)}</div>`;
+    } else if (dTab === "metrics") {
+      html = metricsHtml(D.metrics);
     } else {
       html = `<h2>Satpam</h2><div class="card">
         <form class="bar" id="gdForm"><div class="grow"><label for="gdName">Nama</label><input id="gdName" required maxlength="60" /></div>
@@ -815,6 +1021,10 @@
     }
     $("dBody").innerHTML = html;
     wireHo($("dBody"));
+    wireRowActs($("dBody"), () => D);
+    $("dBody").querySelectorAll("[data-seen]").forEach((b) => b.addEventListener("click", () => seen({ ids: [b.dataset.seen] })));
+    const sa = $("dSeenAll");
+    if (sa) sa.addEventListener("click", () => seen({ all: true }));
     const gf = $("gdForm");
     if (gf) {
       gf.addEventListener("submit", async (ev) => {
@@ -834,6 +1044,31 @@
       }));
     }
   }
+  const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : "-");
+  const dd = (x) => (x == null ? "-" : `${Number(x).toLocaleString("id-ID", { maximumFractionDigits: 1 })} hari`);
+  function metricsHtml(m) {
+    if (!m) return `<div class="empty">Memuat…</div>`;
+    const tl = (l) => l.length ? `<table>${l.slice(0, 50).map((x) => `<tr><td>${esc(x.k)}</td><td style="text-align:right">${x.n}</td></tr>`).join("")}</table>` : `<div class="muted">-</div>`;
+    return `<p class="muted">${esc(day(m.from))} – ${esc(day(m.to))} (30 hari). Angka dari rencana, gerbang dan SPB di LeadScout, dihubungkan ke Selaras.</p>
+      <div class="kpi">
+        <div><div class="k">Keluar tepat tanggal rencana pertama</div><div class="v">${m.onTime.share == null ? "-" : m.onTime.share + "%"}</div><div class="muted">${m.onTime.onFirstDate}/${m.onTime.out} DO</div></div>
+        <div><div class="k">DO dibuat → direncanakan</div><div class="v">${dd(m.leadTime.createdToPlannedDays)}</div></div>
+        <div><div class="k">Direncanakan → keluar</div><div class="v">${dd(m.leadTime.plannedToOutDays)}</div></div>
+        <div><div class="k">Perlu dikirim ulang</div><div class="v">${m.resend.share == null ? "-" : m.resend.share + "%"}</div><div class="muted">${m.resend.n} dari ${m.resend.out} keluar</div></div>
+        <div><div class="k">Ganti supir/plat setelah rencana</div><div class="v">${m.driverChanges.n}</div></div>
+        <div><div class="k">Approval finance → keluar gerbang</div><div class="v">${dd(m.soToDoor.days)}</div><div class="muted">median ${dd(m.soToDoor.medianDays)} · ${m.soToDoor.n} DO</div></div>
+        <div><div class="k">SPB: keluar → dikirim pabrik → diterima</div><div class="v" style="font-size:18px">${dd(m.spbCycle.outToSentDays)} · ${dd(m.spbCycle.sentToReceivedDays)}</div><div class="muted">total ${dd(m.spbCycle.outToReceivedDays)}</div></div>
+        <div><div class="k">Pelanggan dapat "dijadwalkan" / "sedang dikirim"</div><div class="v" style="font-size:18px">${pct(m.notices.mv3, m.notices.deliveries)} / ${pct(m.notices.mv5, m.notices.deliveries)}</div><div class="muted">${m.notices.deliveries} pengiriman · rata-rata ${m.notices.mv3LeadHours ?? "-"} jam sebelum keluar</div></div>
+      </div>
+      <div class="grid" style="align-items:start">
+        <div class="card"><b>Umur antrean (belum keluar)</b><table>${m.queueAge.map((b) => `<tr><td>${esc(b.bucket)}</td><td style="text-align:right">${b.n}</td></tr>`).join("")}</table></div>
+        <div class="card"><b>Kirim ulang per alasan</b>${tl(m.resend.byReason)}<b>per supir</b>${tl(m.resend.byDriver)}<b>per pelanggan</b>${tl(m.resend.byCustomer)}</div>
+        <div class="card"><b>Ganti supir/plat per alasan</b>${tl(m.driverChanges.byReason)}<b>per hari</b>${tl(m.driverChanges.perDay.map((x) => ({ k: day(x.day), n: x.n })))}</div>
+      </div>
+      <h2>Trip per supir / vendor</h2>
+      <div class="card scroll">${m.trips.length ? `<table><tr><th>Supir / ekspedisi</th><th>Vendor</th><th>Rit</th><th>DO</th><th>Lembar</th><th>m²</th></tr>${m.trips.map((t) => `<tr>
+        <td>${esc(t.k)}</td><td>${esc(t.vendor || "")}</td><td>${t.trips}</td><td>${t.dos}</td><td>${t.sheets}</td><td>${Number(t.m2).toLocaleString("id-ID", { maximumFractionDigits: 1 })}</td></tr>`).join("")}</table>` : `<div class="empty">Belum ada trip.</div>`}</div>`;
+  }
   let tundaRef = null;
   function wireHo(root) {
     const rowOf = (ref) => (D || Q).rows.find((x) => x.do_ref === ref);
@@ -852,14 +1087,13 @@
       try { const x = await post("/api/kd/kirim-sekarang", { doRef: r.do_ref }); toast(x.told ? "Dijadwalkan hari ini; pelanggan dikabari." : "Dijadwalkan hari ini."); open(); }
       catch (e) { if (!authFail(e)) toast(e.message); }
     }));
-    root.querySelectorAll("[data-batal]").forEach((b) => b.addEventListener("click", async () => {
-      const r = rowOf(b.dataset.batal);
-      const reason = prompt(`Batalkan rencana ${r.no_do}? Tulis alasannya (pelanggan tidak dikabari):`);
-      if (reason === null) return;
-      try { await post("/api/kd/batal", { doRef: r.do_ref, reason: reason || null }); toast("Rencana dibatalkan."); open(); }
+    root.querySelectorAll("[data-prio]").forEach((b) => b.addEventListener("click", async () => {
+      try { await post("/api/kd/priority", { doRef: b.dataset.prio, on: b.dataset.on === "1" }); toast(b.dataset.on === "1" ? "Ditandai Prioritas Manager." : "Prioritas dihapus."); open(); }
       catch (e) { if (!authFail(e)) toast(e.message); }
     }));
-    root.querySelectorAll("[data-log]").forEach((b) => b.addEventListener("click", () => { if (!Q) Q = D; openLog(b.dataset.log); }));
+    // Tentukan supir / Rencanakan ulang from the dashboard: the same plan form as Rencana.
+    root.querySelectorAll("[data-replan]").forEach((b) => b.addEventListener("click", () => { Q = D; openPlan([b.dataset.replan]); }));
+    root.querySelectorAll("[data-log]").forEach((b) => b.addEventListener("click", () => { Q = D || Q; openLog(b.dataset.log); }));
   }
   $("tUnknown").addEventListener("change", () => { $("tDate").disabled = $("tUnknown").checked; });
   $("tundaForm").addEventListener("submit", async (ev) => {
@@ -914,28 +1148,127 @@
   // ── SPB (accounting) ──────────────────────────────────────────────────────
   let P = null;
   async function loadSpb() { P = await api("/api/kd/spb"); renderSpb(); }
+  const dmy = (ts) => new Date(ts).toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short" });
   function renderSpb() {
     const q = $("pSearch").value.trim().toLowerCase();
-    const f = (l) => l.filter((r) => !q || [r.no_do, r.so_no, r.customer, r.driver_name].some((x) => x && x.toLowerCase().includes(q)));
+    const f = (l) => l.filter((r) => !q || [r.no_do, r.so_no, r.customer].some((x) => x && x.toLowerCase().includes(q)));
     $("pKpi").innerHTML = `
-      <div><div class="k">SPB belum kembali</div><div class="v">${P.counts.out}</div></div>
-      <div><div class="k">Diterima hari ini</div><div class="v">${P.counts.receivedToday}</div></div>
-      <div><div class="k">Diterima (total)</div><div class="v">${P.counts.received}</div></div>`;
-    const row = (r, recv) => `<div class="do"><div class="main"><div class="sj">${esc(r.no_do)}${r.so_no ? ` <span class="muted">· ${esc(r.so_no)}</span>` : ""}</div>
+      <div><div class="k">Total SPB (DO keluar)</div><div class="v">${P.counts.total}</div></div>
+      <div><div class="k">SPB belum diterima</div><div class="v">${P.counts.out}</div><div class="muted">${P.counts.sent} sudah dikirim pabrik · ${P.counts.notSent} belum</div></div>
+      <div><div class="k">Diterima hari ini</div><div class="v">${P.counts.receivedToday}</div></div>`;
+    const row = (r, recv) => `<label class="tick"><input type="checkbox" data-spb="${esc(r.do_ref)}" ${recv ? "checked" : ""} aria-label="SPB ${esc(r.no_do)} diterima" />
+      <div class="main" style="flex:1"><div class="sj">${esc(r.no_do)}${r.so_no ? ` <span class="muted">· ${esc(r.so_no)}</span>` : ""}</div>
       <div class="cust">${esc(r.customer || "-")}</div>
-      <div class="meta">${[r.mode ? MODE_LABEL[r.mode] : "", r.driver_name, `keluar ${esc(new Date(r.expected_since).toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short" }))}`,
-        recv ? `diterima ${esc(hm(r.received_at))} · ${esc(r.received_by || "")}` : r.days_out > 2 ? `<span class="late">${r.days_out} hari</span>` : `${r.days_out} hari`].filter(Boolean).join(" · ")}</div></div>
-      <button class="btn ${recv ? "ghost" : "go"} sm" type="button" data-spb="${esc(r.do_ref)}" data-recv="${recv ? "0" : "1"}">${recv ? "Batalkan" : "Diterima"}</button></div>`;
+      <div class="meta">${[r.mode ? MODE_LABEL[r.mode] : "", r.driver_name ? esc(r.driver_name) : "", `keluar ${esc(dmy(r.expected_since))}`,
+        r.sent_from_factory_at ? `dikirim pabrik ${esc(dmy(r.sent_from_factory_at))}${r.sent_by ? ` · ${esc(r.sent_by)}` : ""}` : "",
+        recv ? `diterima ${esc(hm(r.received_at))} · ${esc(r.received_by || "")}${r.receiver_name ? ` (penerima ${esc(r.receiver_name)})` : ""}`
+          : `<span class="${r.days_out > 2 ? "late" : ""}">${r.days_out} hari</span>`].filter(Boolean).join(" · ")}</div></div></label>`;
     const out = f(P.outstanding).sort((a, b) => b.days_out - a.days_out);
-    $("pList").innerHTML = `<h2>Belum kembali (terlama dulu) <span class="muted">(${out.length})</span></h2>` +
-      (out.length ? `<div class="card">${out.map((r) => row(r, false)).join("")}</div>` : `<div class="card"><div class="empty">Semua SPB sudah kembali.</div></div>`) +
-      (P.receivedToday.length ? `<h2>Diterima hari ini</h2><div class="card">${f(P.receivedToday).map((r) => row(r, true)).join("")}</div>` : "");
-    $("pList").querySelectorAll("[data-spb]").forEach((b) => b.addEventListener("click", async () => {
-      try { await post("/api/kd/spb", { doRef: b.dataset.spb, received: b.dataset.recv === "1" }); loadSpb(); }
-      catch (e) { if (!authFail(e)) toast(e.message); }
+    const sent = out.filter((r) => r.sent_from_factory_at);
+    const notSent = out.filter((r) => !r.sent_from_factory_at);
+    const sec = (t, l, recv, empty) => `<h2>${t} <span class="muted">(${l.length})</span></h2>` +
+      (l.length ? `<div class="card">${l.map((r) => row(r, recv)).join("")}</div>` : `<div class="card"><div class="empty">${empty}</div></div>`);
+    $("pList").innerHTML = sec("Sudah dikirim pabrik (terlama dulu)", sent, false, "Tidak ada.") +
+      sec("Belum dikirim pabrik", notSent, false, "Tidak ada.") +
+      (P.receivedToday.length ? sec("Diterima hari ini", f(P.receivedToday), true, "") : "");
+    $("pList").querySelectorAll("[data-spb]").forEach((c) => c.addEventListener("change", async () => {
+      try { await post("/api/kd/spb", { doRef: c.dataset.spb, received: c.checked, receiverName: $("pReceiver").value.trim() || null }); loadSpb(); }
+      catch (e) { c.checked = !c.checked; if (!authFail(e)) toast(e.message); }
     }));
   }
   $("pSearch").addEventListener("input", () => P && renderSpb());
+  $("pReceiver").value = ls.get("kd.receiver");
+  $("pReceiver").addEventListener("change", () => ls.set("kd.receiver", $("pReceiver").value.trim()));
+
+  // ── Cek status DO (dashboard) ─────────────────────────────────────────────
+  const STATUS_TXT = { unplanned: "Belum direncanakan", planned: "Belum keluar", out: "Terkirim", delayed: "Ditunda", cancelled: "Dibatalkan", resend: "Perlu dikirim ulang" };
+  $("dFindForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const q = $("dFind").value.trim();
+    if (q.length < 3) { $("dFindOut").innerHTML = ""; return; }
+    try {
+      const { rows } = await api("/api/kd/find?q=" + encodeURIComponent(q));
+      $("dFindOut").innerHTML = `<div class="card">${rows.length ? rows.map((r) => `<div class="do"><div class="main">
+        <div class="sj">${esc(r.no_do)}${r.so_no ? ` <span class="muted">· ${esc(r.so_no)}</span>` : ""}</div>
+        <div class="cust">${esc(r.customer || "-")}</div>
+        <div class="meta">${[r.sj_date ? `DO ${esc(day(r.sj_date))}` : "", r.driver_name ? `Supir ${esc(r.driver_name)}` : "", r.vehicle_plate ? esc(r.vehicle_plate) : "",
+          `<b>${esc(STATUS_TXT[r.status] || r.status)}</b>`, r.plan_date && r.status === "planned" ? `rencana ${esc(day(r.plan_date))}` : "",
+          r.out_at ? `Keluar gerbang ${esc(at(r.out_at))}${r.out_by ? ` · security ${esc(r.out_by)}` : ""}` : ""].filter(Boolean).join(" · ")}</div></div></div>`).join("")
+        : `<div class="empty">Tidak ditemukan.</div>`}</div>`;
+    } catch (e) { if (!authFail(e)) toast(e.message); }
+  });
+
+  // ── Change feed dialog (Rencana) ──────────────────────────────────────────
+  async function loadFeed() {
+    $("feedBody").innerHTML = `<div class="empty">Memuat…</div>`;
+    try {
+      const { feed } = await api(`/api/kd/feed?days=30${$("fAll").checked ? "&all=1" : ""}`);
+      $("feedBody").innerHTML = feedTable(feed, true);
+      $("feedBody").querySelectorAll("[data-seen]").forEach((b) => b.addEventListener("click", () => seen({ ids: [b.dataset.seen] })));
+    } catch (e) { $("feedBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }
+  $("rFeed").addEventListener("click", () => { $("feedDlg").showModal(); loadFeed(); });
+  $("fAll").addEventListener("change", loadFeed);
+  $("fSeenAll").addEventListener("click", () => seen({ all: true }));
+
+  // ── SPB dikirim pabrik (Rencana / admin) ──────────────────────────────────
+  let SP = null;
+  async function loadSpbSend() {
+    $("spbBody").innerHTML = `<div class="empty">Memuat…</div>`; $("spbErr").hidden = true;
+    try {
+      SP = await api("/api/kd/spb");
+      const l = SP.outstanding.filter((r) => !r.sent_from_factory_at).sort((a, b) => b.days_out - a.days_out);
+      $("spbBody").innerHTML = l.length ? `<div class="bar"><button class="btn ghost sm" type="button" id="spbAll">Centang semua</button></div><div class="card">${l.map((r) => `<label class="tick">
+        <input type="checkbox" data-sp="${esc(r.do_ref)}" /><div><div class="sj">${esc(r.no_do)}</div><div class="muted">${esc(r.customer || "-")} · keluar ${esc(dmy(r.expected_since))} · ${r.days_out} hari</div></div></label>`).join("")}</div>`
+        : `<div class="empty">Semua SPB sudah dikirim ke kantor.</div>`;
+      const all = $("spbAll");
+      if (all) all.addEventListener("click", () => $("spbBody").querySelectorAll("[data-sp]").forEach((c) => { c.checked = true; }));
+    } catch (e) { if (!authFail(e)) $("spbBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }
+  $("rSpb").addEventListener("click", () => { $("spbDlg").showModal(); loadSpbSend(); });
+  $("spbSend").addEventListener("click", async () => {
+    const refs = [...$("spbBody").querySelectorAll("[data-sp]:checked")].map((c) => c.dataset.sp);
+    if (!refs.length) { $("spbErr").hidden = false; $("spbErr").textContent = "Centang SPB yang dikirim."; return; }
+    try { const r = await post("/api/kd/spb/sent", { doRefs: refs, sent: true }); toast(`${r.n} SPB dicatat dikirim pabrik.`); loadSpbSend(); }
+    catch (e) { if (!authFail(e)) { $("spbErr").hidden = false; $("spbErr").textContent = e.message; } }
+  });
+
+  // ── Exports ───────────────────────────────────────────────────────────────
+  function openExport() {
+    const t = TODAY || new Date().toISOString().slice(0, 10);
+    // Rekap trip defaults to this week Mon–Sat; the others to today.
+    const d = new Date(t + "T00:00:00Z");
+    const mon = addDays(t, -((d.getUTCDay() + 6) % 7));
+    $("xKind").value = "do"; $("xFrom").value = t; $("xTo").value = t; $("xErr").hidden = true;
+    $("xKind").onchange = () => {
+      if ($("xKind").value === "trip") { $("xFrom").value = mon; $("xTo").value = addDays(mon, 5); }
+      else if ($("xKind").value === "bulanan") { $("xFrom").value = t.slice(0, 8) + "01"; $("xTo").value = t; }
+      else { $("xFrom").value = t; $("xTo").value = t; }
+    };
+    $("exportDlg").showModal();
+  }
+  $("rExport").addEventListener("click", openExport);
+  $("dExport").addEventListener("click", openExport);
+  $("exportForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const v = VIEWS[view];
+    const headers = {};
+    const tok = ss.get("notifyToken");
+    if (tok) headers["x-notify-token"] = tok;
+    headers["x-kd-role"] = v.role;
+    const pin = ss.get("kd.pin." + v.role);
+    if (pin) headers["x-kd-pin"] = pin;
+    try {
+      const res = await fetch(`/api/kd/export?kind=${$("xKind").value}&from=${$("xFrom").value}&to=${$("xTo").value}`, { headers });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+      const blob = await res.blob();
+      const name = (/filename="([^"]+)"/.exec(res.headers.get("content-disposition") || "") || [])[1] || "kontrol-do.xlsx";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      $("exportDlg").close();
+    } catch (e) { $("xErr").hidden = false; $("xErr").textContent = e.message; }
+  });
 
   route();
 })();

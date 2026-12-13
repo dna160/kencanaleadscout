@@ -126,4 +126,60 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
   // §23.6.6: the 13:00 reminder to one internal WhatsApp group (its JID, e.g. 1203…@g.us).
   await db`alter table notify_settings add column if not exists coord_group_jid  text`;
   await db`alter table notify_settings add column if not exists coord_group_name text`;
+
+  // ── Revised §23 (13 Dec 2026) ──────────────────────────────────────────────
+  // §23.7 drivers: type (D17 app couriers have no plate until the gate), default
+  // plate, vendor for hired trucks (the Finance module's grouping, D18).
+  await db`alter table kd_drivers add column if not exists kind          text not null default 'inhouse'`; // inhouse | hired | app
+  await db`alter table kd_drivers add column if not exists default_plate text`;
+  await db`alter table kd_drivers add column if not exists vendor        text`;
+  // D16: goods returned or rejected ("Perlu dikirim ulang"); the plan goes back to
+  // the queue as status 'resend' and resend_n counts how often. "Prioritas Manager".
+  await db`alter table kd_plan add column if not exists resend_n int not null default 0`;
+  await db`alter table kd_plan add column if not exists priority boolean not null default false`;
+  // The change feed (§23.3 "Perubahan Pengiriman Terbaru"): a reason per change, "Tandai sudah dilihat".
+  await db`alter table kd_plan_log add column if not exists reason  text`;
+  await db`alter table kd_plan_log add column if not exists seen_at timestamptz`;
+  await db`alter table kd_plan_log add column if not exists seen_by text`;
+  await db`create index if not exists kd_plan_log_at_idx on kd_plan_log (at desc)`;
+  // A departure that came back (Perlu dikirim ulang) no longer blocks the next exit.
+  await db`alter table notify_departures add column if not exists returned_at timestamptz`;
+  await db`alter table notify_departures add column if not exists trip_id     bigint`;
+  // §23.7 do_trips: one row per truck exit — what the Finance module matches
+  // hired-truck invoices against (driver/vendor, DOs, sheets, m²).
+  await db`
+    create table if not exists kd_trips (
+      id         bigserial primary key,
+      out_at     timestamptz not null,
+      out_date   date not null,
+      mode       text not null,
+      driver_id  bigint,
+      driver     text,
+      plate      text,
+      trip       int not null default 1,
+      ekspedisi  text,
+      guard_id   bigint,
+      guard_name text,
+      n_do       int not null default 0,
+      sheets     numeric not null default 0,
+      m2         numeric not null default 0,
+      undone_at  timestamptz
+    )`;
+  await db`create index if not exists kd_trips_date_idx on kd_trips (out_date)`;
+  // §23.5.5: the admin presses "SPB dikirim pabrik" when the paper leaves the factory;
+  // finance ticks it received with the receiver's name.
+  await db`alter table kd_spb add column if not exists sent_from_factory_at timestamptz`;
+  await db`alter table kd_spb add column if not exists sent_by             text`;
+  await db`alter table kd_spb add column if not exists receiver_name       text`;
+  // D15: Excel is an emergency fallback; every upload applied is logged and shown on the dashboard.
+  await db`
+    create table if not exists kd_import_log (
+      id        bigserial primary key,
+      at        timestamptz not null default now(),
+      by_name   text,
+      plan_date date,
+      file_name text,
+      rows_read int not null default 0,
+      rows_ok   int not null default 0
+    )`;
 }

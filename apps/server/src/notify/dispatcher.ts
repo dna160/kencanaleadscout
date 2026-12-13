@@ -199,8 +199,10 @@ export async function planEvents(deps: DispatchDeps, limit = 500): Promise<numbe
     const departureId = e.payload["departure_id"] != null ? String(e.payload["departure_id"]) : null;
     // A plan is one message per DO (do.created's row, if any, holds the bare DO id).
     const planDate = e.event_type === "do.planned" ? String(e.payload["plan_date"] ?? "") : null;
+    // D16: a re-sent DO's fresh "dijadwalkan" is its own message.
+    const resend = e.event_type === "do.planned" && Number(e.payload["resend"] ?? 0) > 0 ? `:r${Number(e.payload["resend"])}` : "";
     const subject = doId
-      ? markId ? `${doId}:m${markId}` : departureId ? `${doId}:d${departureId}` : planDate ? `${doId}:p${planDate}` : doId
+      ? markId ? `${doId}:m${markId}` : departureId ? `${doId}:d${departureId}` : planDate ? `${doId}:p${planDate}${resend}` : doId
       : e.so_no;
     if (!subject) continue;
 
@@ -469,7 +471,7 @@ async function processCustomer(deps: DispatchDeps, row: LedgerRow): Promise<void
         if (!p || !p.plan_date || p.status === "delayed" || p.status === "cancelled") {
           return finish(deps, row, { status: "cancelled", cancel_reason: "plan_changed" });
         }
-        plan = { mode: p.mode, ekspedisiName: p.ekspedisi_name, ekspedisiContact: p.ekspedisi_contact };
+        plan = { mode: p.mode, ekspedisiName: p.ekspedisi_name, ekspedisiContact: p.ekspedisi_contact, resend: Number(row.meta["resend"] ?? 0) > 0 };
         if (ctx.delivery) ctx.delivery = { ...ctx.delivery, sjDate: p.plan_date, pickup: p.mode === "diambil" };
       }
       // PRD §21.5: the customer asked to move this delivery; the schedule waits for the answer.
