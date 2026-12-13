@@ -10,6 +10,8 @@ import type { Channel, OutboundMessage, SendResult } from "../src/notify/channel
 import { addDaysIso, formatDateId, outsideJabodetabek, renderCustomerMessage, renderDispatchReminder, sampleContext } from "../src/notify/messages.js";
 import { wibDate } from "../src/notify/rules.js";
 import { doKey, parsePlanSheet, tripOf } from "../src/kontrol/importExcel.js";
+import { holdFromText, parseHold } from "../src/kontrol/plan.js";
+import Fastify from "fastify";
 
 describe("§23 wording (pure)", () => {
   const ctx = sampleContext(new Date("2026-11-17T03:00:00Z"), "Rahmanto", "0813-1111-2222");
@@ -53,6 +55,26 @@ describe("§23 wording (pure)", () => {
     expect(t).toContain("Belum keluar gerbang");
     expect(t).toContain("Kontrol DO › Gerbang");
     expect(t).not.toContain("/kirim");
+  });
+});
+
+describe("§23.14 C1 pending reasons (pure)", () => {
+  it("takes Kontrol DO's codes as they are and maps free text by keyword; ordinary notes are not holds", () => {
+    expect(holdFromText("rework")).toEqual({ code: "rework", note: null });
+    expect(holdFromText("Pending karena proses rework")).toMatchObject({ code: "rework" });
+    expect(holdFromText("Tunda, tunggu hasil produksi")).toMatchObject({ code: "produksi" });
+    expect(holdFromText("barang belum siap")).toMatchObject({ code: "stok" });
+    expect(holdFromText("pending supir sakit")).toMatchObject({ code: "kendaraan" });
+    expect(holdFromText("ditunda permintaan customer")).toMatchObject({ code: "customer" });
+    expect(holdFromText("pending, gudang penuh")).toEqual({ code: "lain", note: "pending, gudang penuh" });
+    expect(holdFromText("Telp dulu sebelum kirim")).toBeNull();
+    expect(holdFromText("")).toBeNull();
+  });
+  it("needs a known category, and a note for lainnya", () => {
+    expect(() => parseHold(null, null)).toThrow(/alasan tertunda/i);
+    expect(() => parseHold("cuaca", null)).toThrow(/alasan tertunda/i);
+    expect(() => parseHold("lain", "  ")).toThrow(/lainnya/i);
+    expect(parseHold("STOK", "")).toEqual({ code: "stok", note: null });
   });
 });
 
@@ -118,6 +140,7 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
   const disp = await import("../src/notify/dispatcher.js");
   const plan = await import("../src/kontrol/plan.js");
   const gate = await import("../src/kontrol/gate.js");
+  const rep = await import("../src/kontrol/reports.js");
   const reply = await import("../src/notify/replyAgent.js");
   const { runErpStockMigrations } = await import("../src/db/migrateErpStock.js");
   const { runOrderMigrations } = await import("../src/db/migrateOrders.js");
@@ -395,14 +418,14 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     const a = await seed("c12a", plus(1));
     await save(a.doId, { date: plus(1) });
     await disp.dispatchOnce(deps());
-    expect((await plan.tunda(db, { doRef: a.doId, toDate: plus(4), by: BY, now: new Date() })).told).toBe(true);
+    expect((await plan.tunda(db, { doRef: a.doId, toDate: plus(4), hold: { code: "stok", note: null }, by: BY, now: new Date() })).told).toBe(true);
     await disp.dispatchOnce(deps());
     expect(sentTo(a.phone).at(-1)!.text).toContain(`Jadwal baru: ${formatDateId(plus(4))}`);
 
     const b = await seed("c12b", plus(1));
     await save(b.doId, { date: plus(1) });
     await disp.dispatchOnce(deps());
-    await plan.tunda(db, { doRef: b.doId, toDate: null, by: BY, now: new Date() });
+    await plan.tunda(db, { doRef: b.doId, toDate: null, hold: { code: "produksi", note: null }, by: BY, now: new Date() });
     await disp.dispatchOnce(deps());
     expect(sentTo(b.phone).at(-1)!.text).toContain("akan kami kabarkan kembali");
     const q = (await plan.queue(db, today())).find((r) => r.do_ref === b.doId)!;
@@ -410,7 +433,7 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
 
     const c = await seed("c12c", plus(1));
     await save(c.doId, { date: plus(1), driver: null, plate: null }); // no driver yet: saved, not announced
-    expect((await plan.tunda(db, { doRef: c.doId, toDate: plus(2), by: BY, now: new Date() })).told).toBe(false);
+    expect((await plan.tunda(db, { doRef: c.doId, toDate: plus(2), hold: { code: "customer", note: null }, by: BY, now: new Date() })).told).toBe(false);
     await disp.dispatchOnce(deps());
     expect(sentTo(c.phone)).toHaveLength(0);
   });
@@ -485,7 +508,7 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     await exit(o.doId);
     await disp.dispatchOnce(deps()); // "sedang dikirim" for the first trip
     await expect(plan.markResend(db, { doRef: o.doId, reason: "", by: BY })).rejects.toThrow(/alasan/i);
-    await plan.markResend(db, { doRef: o.doId, reason: "ditolak pelanggan (warna salah)", by: BY });
+    await plan.markResend(db, { doRef: o.doId, reason: "ditolak pelanggan (warna salah)", code: "customer", by: BY });
     let q = (await plan.queue(db, today())).find((r) => r.do_ref === o.doId)!;
     expect(q).toMatchObject({ status: "resend", resend_n: 1 });
     // The customer is asked "sudah sampai mana?" in between: in process again.
@@ -596,7 +619,6 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
   });
 
   it("metrics and exports read the same data", async () => {
-    const rep = await import("../src/kontrol/reports.js");
     const o = await seed("mx", today());
     await save(o.doId);
     await exit(o.doId);
@@ -634,5 +656,122 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     expect(rows.map((r) => [r.mode, r.biaya])).toEqual([["antar", null], ["diambil", null]]);
     const log = await imp.importLog(db, 1);
     expect(log.find((l) => l.by_name === BY)).toMatchObject({ file_name: "rencana.xlsx", rows_read: 3, rows_ok: 2 });
+  });
+
+  // ── §23.14 (WP-9i) ──────────────────────────────────────────────────────────
+
+  it("C1 · Tunda needs a category (lainnya needs a note); the reason shows on the queue, gate, Cek status, metrics and export, never to the customer", async () => {
+    const a = await seed("h1", today());
+    await save(a.doId);
+    await disp.dispatchOnce(deps());
+    const tundaTo = (hold: unknown, toDate = plus(1)) => plan.tunda(db, { doRef: a.doId, toDate, hold: hold as never, by: BY, now: new Date() });
+    await expect(tundaTo({ code: "stok", note: null }, today())).rejects.toThrow(/sama dengan rencana/);
+    await expect(tundaTo(undefined)).rejects.toThrow(/alasan tertunda/i);
+    await expect(tundaTo({ code: "lain", note: "" })).rejects.toThrow(/lainnya/i);
+    await tundaTo({ code: "lain", note: "forklift rusak" });
+    const q = (await plan.queue(db, today())).find((r) => r.do_ref === a.doId)!;
+    expect(q).toMatchObject({ hold_reason: "lain", hold_note: "forklift rusak" });
+    await db`update kd_plan set plan_date = ${plus(-1)} where do_ref = ${a.doId}`; // now "pendingan" at the gate
+    const g = (await gate.gateList(db, today())).flatMap((t) => t.dos).find((d) => d.do_ref === a.doId)!;
+    expect(g).toMatchObject({ hold_reason: "lain", hold_note: "forklift rusak" });
+    expect((await plan.findDo(db, a.sjNo, today()))[0]).toMatchObject({ hold_reason: "lain" });
+    expect((await plan.planLog(db, a.doId)).find((l) => l.field === "tanggal")).toMatchObject({ hold_reason: "lain", reason: "Kendala lainnya: forklift rusak" });
+    await disp.dispatchOnce(deps());
+    expect(sentTo(a.phone).some((m) => /forklift|lainnya|rework/i.test(m.text))).toBe(false);
+
+    // Optional on a DO waiting in the queue; null clears it.
+    const b = await seed("h2", plus(-2));
+    await plan.setHold(db, { doRef: b.doId, code: "stok", note: null, by: BY });
+    expect((await plan.queue(db, today())).find((r) => r.do_ref === b.doId)).toMatchObject({ status: "unplanned", hold_reason: "stok" });
+    await expect(plan.setHold(db, { doRef: b.doId, code: "lain", note: null, by: BY })).rejects.toThrow(/lainnya/i);
+    await plan.setHold(db, { doRef: b.doId, code: null, note: null, by: BY });
+    expect((await plan.queue(db, today())).find((r) => r.do_ref === b.doId)?.hold_reason).toBeNull();
+
+    const m = await rep.metrics(db, today(), today(), today());
+    expect(m.holds.byCategory.find((c) => c.code === "lain")).toMatchObject({ label: "Kendala lainnya" });
+    expect(m.holds.byCategory.find((c) => c.code === "lain")!.dos).toBeGreaterThanOrEqual(1);
+    expect(m.holds.byCustomer.some((c) => c.customer === "TOKO UJI KONTROL")).toBe(true);
+    const x = await rep.exportXlsx(db, "do", plus(-1), today());
+    const wb = XLSX.read(x.buf, { type: "buffer" });
+    expect(XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]!]!)).toContain("Kendala lainnya: forklift rusak");
+  });
+
+  it("C2 · the admin and the manager each mark the change feed seen; one does not clear the other", async () => {
+    const o = await seed("sn", today());
+    await save(o.doId);
+    await save(o.doId, { driver: `${P} Bowo`, reason: "Udin cuti" });
+    const mine = (f: { do_ref: string }[]) => f.filter((x) => x.do_ref === o.doId);
+    expect(mine(await plan.changeFeed(db, 1, true, "admin"))).toHaveLength(1);
+    expect(mine(await plan.changeFeed(db, 1, true, "manager"))).toHaveLength(1);
+    expect(await plan.markSeen(db, "all", "Admin Gudang", "admin")).toBeGreaterThanOrEqual(1);
+    expect(mine(await plan.changeFeed(db, 1, true, "admin"))).toHaveLength(0);
+    expect(mine(await plan.changeFeed(db, 1, true, "manager"))).toHaveLength(1);
+    const ids = mine(await plan.changeFeed(db, 1, true, "manager")).map((x) => x.id);
+    expect(await plan.markSeen(db, ids, "Pak Manager", "manager")).toBe(1);
+    expect(mine(await plan.changeFeed(db, 1, true, "manager"))).toHaveLength(0);
+    const all = mine(await plan.changeFeed(db, 1, false, "manager"));
+    expect(all[0]).toMatchObject({ seen_by: "Pak Manager" });
+    expect(mine(await plan.changeFeed(db, 1, false, "admin"))[0]).toMatchObject({ seen_by: "Admin Gudang" });
+  });
+
+  it("C3 · Barang kembali: the guard marks a DO that went out yesterday; no message; planned again → 'Pengiriman ulang'", async () => {
+    const routes = await import("../src/routes/kontrol.js");
+    routes.resetKontrolLockout();
+    const app = Fastify();
+    await routes.kontrolRoutes(app);
+    const pin = { "x-kd-pin": "742913" };
+    const o = await seed("bk", today());
+    await save(o.doId);
+    await disp.dispatchOnce(deps());
+    await exit(o.doId);
+    await disp.dispatchOnce(deps());
+    await db`update kd_plan set out_at = out_at - interval '1 day' where do_ref = ${o.doId}`;
+    const before = sentTo(o.phone).length;
+
+    const found = await app.inject({ method: "GET", url: `/api/kd/gate/returns?q=${encodeURIComponent("B2301KCN")}`, headers: pin });
+    expect(found.json().rows.map((r: { do_ref: string }) => r.do_ref)).toContain(o.doId);
+    expect((await app.inject({ method: "GET", url: "/api/kd/gate/returns?q=x", headers: { "x-kd-pin": "000000" } })).statusCode).toBe(401);
+    routes.resetKontrolLockout();
+    const mark = (body: Record<string, unknown>) => app.inject({ method: "POST", url: "/api/kd/resend", headers: pin, payload: { doRef: o.doId, ...body } });
+    expect((await mark({ reason: "ditolak, panel tergores" })).statusCode).toBe(400);
+    expect((await mark({ holdCode: "rework" })).statusCode).toBe(400);
+    const ok = await mark({ reason: "ditolak, panel tergores", holdCode: "rework" });
+    expect(ok.json()).toMatchObject({ ok: true, wasOut: true });
+
+    expect((await plan.queue(db, today())).find((r) => r.do_ref === o.doId)).toMatchObject({ status: "resend", resend_n: 1, hold_reason: "rework" });
+    const f = (await plan.changeFeed(db, 1, true, "admin")).find((x) => x.do_ref === o.doId && x.to_v === "perlu dikirim ulang")!;
+    expect(f).toMatchObject({ source: "gate", by_name: guard.name, reason: "ditolak, panel tergores", hold_reason: "rework" });
+    await disp.dispatchOnce(deps());
+    expect(sentTo(o.phone)).toHaveLength(before);
+
+    expect((await save(o.doId, { date: plus(1) })).told).toBe("scheduled");
+    await disp.dispatchOnce(deps());
+    expect(sentTo(o.phone).at(-1)!.text).toContain(`Pengiriman ulang pesanan *${o.so}*`);
+
+    // A DO on today's list that will not leave: back to the queue, no "pengiriman ulang" later.
+    const t = await seed("bt", today());
+    await save(t.doId);
+    await expect(plan.markResend(db, { doRef: t.doId, reason: "palet rusak", code: "stok", by: BY })).rejects.toThrow(/sudah keluar/);
+    const r2 = await app.inject({ method: "POST", url: "/api/kd/resend", headers: pin, payload: { doRef: t.doId, reason: "palet rusak", holdCode: "stok" } });
+    expect(r2.json()).toMatchObject({ ok: true, wasOut: false });
+    expect((await plan.queue(db, today())).find((r) => r.do_ref === t.doId)).toMatchObject({ status: "resend", resend_n: 0 });
+    expect((await gate.gateList(db, today())).flatMap((x) => x.dos).some((d) => d.do_ref === t.doId)).toBe(false);
+    await app.close();
+  });
+
+  it("C1 · Excel fallback maps 'Pending karena proses rework' to rework", async () => {
+    const imp = await import("../src/kontrol/importExcel.js");
+    const a = await seed("xr", today());
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["Nama Supir", "No Sales Order", "Nomor DO", "Keterangan"],
+      [`${P} Eka`, a.so, a.sjNo, "Pending karena proses rework"],
+    ]);
+    const wbk = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbk, ws, "S");
+    const res = await imp.applyImport(db, XLSX.write(wbk, { type: "buffer", bookType: "xlsx" }) as Buffer, today(), BY, new Date(), "x.xlsx");
+    expect(res[0]!.ok).toBe(true);
+    const [p] = await db<{ hold_reason: string | null; hold_note: string | null }[]>`select hold_reason, hold_note from kd_plan where do_ref = ${a.doId}`;
+    expect(p).toEqual({ hold_reason: "rework", hold_note: "Pending karena proses rework" });
+    expect((await plan.planLog(db, a.doId)).find((l) => l.field === "alasan")).toMatchObject({ source: "excel", hold_reason: "rework" });
   });
 });

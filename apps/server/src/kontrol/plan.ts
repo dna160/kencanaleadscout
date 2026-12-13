@@ -50,6 +50,65 @@ export const SHEET_M2 = 2.98;
 
 export const isManualRef = (ref: string) => ref.startsWith("m:");
 
+// ── §23.14 C1: why a DO is held ("alasan tertunda") ──────────────────────────
+
+/** Kontrol DO's fixed list. Internal only: never in a customer message. */
+export const HOLD_REASONS = {
+  rework: "Proses rework",
+  produksi: "Tunggu hasil produksi",
+  stok: "Barang belum siap / stok kurang",
+  kendaraan: "Kendala kendaraan / supir",
+  customer: "Permintaan customer",
+  lain: "Kendala lainnya",
+} as const;
+export type HoldCode = keyof typeof HOLD_REASONS;
+export interface Hold {
+  code: HoldCode;
+  note: string | null;
+}
+export const isHoldCode = (c: unknown): c is HoldCode => typeof c === "string" && Object.hasOwn(HOLD_REASONS, c);
+
+/** Validates a category (+ note). `lain` needs a note. */
+export function parseHold(code: unknown, note: unknown): Hold {
+  const c = typeof code === "string" ? code.trim().toLowerCase() : "";
+  if (!isHoldCode(c)) throw new DispatchError("Pilih alasan tertunda (rework, produksi, stok, kendaraan, customer, atau lainnya).");
+  const n = typeof note === "string" ? note.trim().slice(0, 200) || null : null;
+  if (c === "lain" && !n) throw new DispatchError("Alasan \"lainnya\": tulis keterangannya.");
+  return { code: c, note: n };
+}
+
+/** Words that mark a Keterangan as a hold at all (an ordinary note such as "telp dulu" is not). */
+const HOLD_TEXT = /pending|tunda|tertunda|hold|belum\s*siap|rework|tunggu|kurang\s*stok|stok\s*kurang/i;
+const HOLD_WORDS: [HoldCode, RegExp][] = [
+  ["rework", /rework/i],
+  ["produksi", /produksi/i],
+  ["stok", /stok|stock|belum\s*siap/i],
+  ["kendaraan", /kendaraan|supir|sopir|armada|truk|truck/i],
+  ["customer", /customer|pelanggan|konsumen|permintaan/i],
+];
+
+/**
+ * Excel fallback and history import: Kontrol DO's own codes are taken as they
+ * are; free text that reads as a hold is mapped by keyword, else `lain` with the
+ * text as the note. Anything else is not a hold (null).
+ */
+export function holdFromText(text: string | null | undefined): Hold | null {
+  const t = text?.trim();
+  if (!t) return null;
+  if (isHoldCode(t.toLowerCase())) return { code: t.toLowerCase() as HoldCode, note: null };
+  if (!HOLD_TEXT.test(t)) return null;
+  const hit = HOLD_WORDS.find(([, re]) => re.test(t));
+  return hit ? { code: hit[0], note: t.slice(0, 200) } : { code: "lain", note: t.slice(0, 200) };
+}
+
+export const holdLabel = (code: string | null | undefined, note?: string | null): string | null =>
+  code ? `${HOLD_REASONS[code as HoldCode] ?? code}${note ? `: ${note}` : ""}` : null;
+
+/** Who made a change (Kontrol DO's "sumber"). */
+export type ChangeSource = "admin" | "manager" | "gate" | "excel" | "system";
+/** The change feed's two readers (§23.14 C2). */
+export type FeedRole = "admin" | "manager";
+
 export interface PlanRow {
   id: string;
   do_ref: string;
@@ -72,11 +131,13 @@ export interface PlanRow {
   departure_id: string | null;
   resend_n: number;
   priority: boolean;
+  hold_reason: HoldCode | null;
+  hold_note: string | null;
 }
 
 const PLAN_COLS = `id::text, do_ref, source, no_do, so_no, to_char(plan_date, 'YYYY-MM-DD') as plan_date, mode,
   driver_id::text, driver_name, driver_phone, vehicle_plate, trip, ekspedisi_name, ekspedisi_contact,
-  status, note, out_at, out_by, departure_id::text, resend_n, priority`;
+  status, note, out_at, out_by, departure_id::text, resend_n, priority, hold_reason, hold_note`;
 
 // ── The DO universe ──────────────────────────────────────────────────────────
 
@@ -117,6 +178,9 @@ export interface QueueRow {
   driver_kind: DriverKind | null;
   resend_n: number;
   priority: boolean;
+  /** §23.14 C1: why it is held (internal). */
+  hold_reason: HoldCode | null;
+  hold_note: string | null;
 }
 
 /**
@@ -154,7 +218,8 @@ export async function queue(db: AnySql, date: string): Promise<QueueRow[]> {
            coalesce(p.departure_id, legacy.id)::text as departure_id,
            chg.change as driver_change, msg.status as msg_status,
            (${date}::date - u.sj_date) as age_days,
-           dr.kind as driver_kind, coalesce(p.resend_n, 0) as resend_n, coalesce(p.priority, false) as priority
+           dr.kind as driver_kind, coalesce(p.resend_n, 0) as resend_n, coalesce(p.priority, false) as priority,
+           p.hold_reason, p.hold_note
       from u
       left join kd_plan p on p.do_ref = u.do_ref
       left join kd_drivers dr on dr.id = p.driver_id
@@ -221,7 +286,7 @@ export async function findDo(db: AnySql, q: string, today: string): Promise<Queu
            p.note, coalesce(p.out_at, x.departed_at) as out_at, coalesce(p.out_by, x.by_name) as out_by,
            coalesce(p.departure_id, x.id)::text as departure_id, null::text as driver_change, null::text as msg_status,
            (${today}::date - u.sj_date) as age_days, null::text as driver_kind,
-           coalesce(p.resend_n, 0) as resend_n, coalesce(p.priority, false) as priority
+           coalesce(p.resend_n, 0) as resend_n, coalesce(p.priority, false) as priority, p.hold_reason, p.hold_note
       from u
       left join kd_plan p on p.do_ref = u.do_ref
       left join lateral (
@@ -362,12 +427,14 @@ export async function logChange(
   to: unknown,
   by: string,
   reason: string | null = null,
+  extra: { source?: ChangeSource | null; hold?: HoldCode | null } = {},
 ): Promise<void> {
   const f = from == null || from === "" ? null : String(from);
   const t = to == null || to === "" ? null : String(to);
   if (f === t) return;
-  await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason)
-           values (${plan.id}, ${plan.do_ref}, ${field}, ${f}, ${t}, ${by}, ${reason?.trim().slice(0, 200) || null})`;
+  await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason, source, hold_reason)
+           values (${plan.id}, ${plan.do_ref}, ${field}, ${f}, ${t}, ${by}, ${reason?.trim().slice(0, 200) || null},
+                   ${extra.source ?? null}, ${extra.hold ?? null})`;
 }
 
 /** True when a plan is complete enough to tell the customer (D12). */
@@ -557,8 +624,12 @@ async function announce(db: AnySql, plan: PlanRow, facts: DoFacts, by: string, n
  * hear it once (the §20 path) — but only if the customer was already given a
  * date; a DO never announced is moved silently.
  */
-export async function tunda(db: AnySql, input: { doRef: string; toDate: string | null; by: string; now: Date }): Promise<{ told: boolean }> {
+export async function tunda(
+  db: AnySql,
+  input: { doRef: string; toDate: string | null; hold: Hold; by: string; source?: ChangeSource; now: Date },
+): Promise<{ told: boolean }> {
   const today = wibDate(input.now);
+  const hold = parseHold(input.hold?.code, input.hold?.note);
   if (input.toDate !== null && (!ISO.test(input.toDate) || input.toDate < today)) {
     throw new DispatchError("Tanggal baru tidak valid (paling cepat hari ini).");
   }
@@ -566,22 +637,27 @@ export async function tunda(db: AnySql, input: { doRef: string; toDate: string |
     const f = await loadDo(tx, input.doRef);
     let [cur] = (await tx.unsafe(`select ${PLAN_COLS} from kd_plan where do_ref = $1 for update`, [input.doRef])) as PlanRow[];
     if (cur?.status === "out") throw new DispatchError(`${f.noDo} sudah keluar gerbang.`, 409);
-    if (!cur || cur.status === "unplanned") {
-      if (cur) await tx`delete from kd_plan where id = ${cur.id} and status = 'unplanned'`;
+    if (cur?.status === "planned" && input.toDate && cur.plan_date === input.toDate) {
+      throw new DispatchError("Tanggal baru sama dengan rencana sekarang. Untuk mencatat alasan saja, pakai \"Alasan tertunda\".");
+    }
+    // A flag-only row (Prioritas, alasan) is kept and becomes the plan, so its log stays attached.
+    if (!cur) {
       [cur] = (await tx.unsafe(
         `insert into kd_plan (do_ref, source, no_do, so_no, plan_date, status, created_by, updated_by)
          values ($1, $2, $3, $4, null, 'delayed', $5, $5) returning ${PLAN_COLS}`,
         [input.doRef, f.source, f.noDo, f.soNo, input.by],
       )) as PlanRow[];
-      if (cur?.priority) await tx`update kd_plan set priority = true where id = ${cur!.id}`;
     }
-    await logChange(tx, cur!, "tanggal", cur!.status === "delayed" ? "belum pasti" : cur!.plan_date, input.toDate ?? "belum pasti", input.by);
+    const src = { source: input.source ?? null, hold: hold.code };
+    await logChange(tx, cur!, "tanggal", cur!.status === "delayed" ? "belum pasti" : cur!.plan_date, input.toDate ?? "belum pasti", input.by,
+      holdLabel(hold.code, hold.note), src);
     await tx`
       update kd_plan set plan_date = ${input.toDate}, status = ${input.toDate ? "planned" : "delayed"},
              driver_id = null, driver_name = null, driver_phone = null, vehicle_plate = null, trip = 1,
+             hold_reason = ${hold.code}, hold_note = ${hold.note},
              updated_by = ${input.by}, updated_at = now()
        where id = ${cur!.id}`;
-    if (cur!.driver_name) await logChange(tx, cur!, "driver", cur!.driver_name, null, input.by);
+    if (cur!.driver_name) await logChange(tx, cur!, "driver", cur!.driver_name, null, input.by, null, src);
     return f;
   });
   if (facts.source !== "selaras" || !(await wasAnnounced(db, facts.doRef))) return { told: false };
@@ -614,29 +690,87 @@ export async function cancelPlan(db: AnySql, input: { doRef: string; reason: str
 export async function planLog(
   db: AnySql,
   doRef: string,
-): Promise<{ field: string; from_v: string | null; to_v: string | null; by_name: string | null; reason: string | null; at: Date }[]> {
-  return db`select field, from_v, to_v, by_name, reason, at from kd_plan_log where do_ref = ${doRef} order by at desc, id desc`;
+): Promise<{ field: string; from_v: string | null; to_v: string | null; by_name: string | null; reason: string | null;
+  source: ChangeSource | null; hold_reason: HoldCode | null; at: Date }[]> {
+  return db`select field, from_v, to_v, by_name, reason, source, hold_reason, at from kd_plan_log
+             where do_ref = ${doRef} order by at desc, id desc`;
 }
 
 /**
  * "Perlu dikirim ulang" (D16): the goods went out and came back (returned or
- * rejected). The DO goes back to the queue; planned again, the customer gets a
- * fresh "dijadwalkan", marked pengiriman ulang.
+ * rejected), or — from the gate — a DO on today's list will not leave. The DO
+ * goes back to the queue with a reason and a category (§23.14 C1). Nobody is
+ * messaged at the mark; planned again, a DO that had gone out gets a fresh
+ * "dijadwalkan" marked pengiriman ulang.
  */
-export async function markResend(db: AnySql, input: { doRef: string; reason: string | null; by: string }): Promise<void> {
+export async function markResend(
+  db: AnySql,
+  input: { doRef: string; reason: string | null; code?: unknown; by: string; source?: ChangeSource; allowNotOut?: boolean },
+): Promise<{ wasOut: boolean }> {
   const reason = input.reason?.trim().slice(0, 200) || null;
   if (!reason) throw new DispatchError("Tulis alasannya (mis. barang ditolak, alamat salah).");
-  await db.begin(async (tx: AnySql) => {
+  const hold = parseHold(input.code, reason);
+  return db.begin(async (tx: AnySql) => {
     const [cur] = (await tx.unsafe(`select ${PLAN_COLS} from kd_plan where do_ref = $1 for update`, [input.doRef])) as PlanRow[];
-    if (!cur || cur.status !== "out") throw new DispatchError("Hanya DO yang sudah keluar gerbang yang bisa dikirim ulang.", 409);
+    const notOut = input.allowNotOut && cur?.status === "planned";
+    if (!cur || (cur.status !== "out" && !notOut)) {
+      throw new DispatchError(
+        input.allowNotOut
+          ? "Hanya DO di daftar gerbang atau yang sudah keluar yang bisa ditandai perlu dikirim ulang."
+          : "Hanya DO yang sudah keluar gerbang yang bisa dikirim ulang.",
+        409,
+      );
+    }
+    const extra = { source: input.source ?? null, hold: hold.code };
+    if (notOut) {
+      // It never left: no departure to undo and no "pengiriman ulang" for the customer.
+      await tx`update kd_plan set status = 'resend', hold_reason = ${hold.code}, hold_note = ${hold.note},
+                      updated_by = ${input.by}, updated_at = now() where id = ${cur.id}`;
+      await logChange(tx, cur, "status", "belum keluar", "perlu dikirim ulang", input.by, reason, extra);
+      return { wasOut: false };
+    }
     if (cur.departure_id) await tx`update notify_departures set returned_at = now() where id = ${cur.departure_id}`;
     await tx`update kd_plan set status = 'resend', resend_n = resend_n + 1, out_at = null, out_by = null, departure_id = null,
+                    hold_reason = ${hold.code}, hold_note = ${hold.note},
                     updated_by = ${input.by}, updated_at = now() where id = ${cur.id}`;
-    await logChange(tx, cur, "status", "terkirim", "perlu dikirim ulang", input.by, reason);
+    await logChange(tx, cur, "status", "terkirim", "perlu dikirim ulang", input.by, reason, extra);
     if (!isManualRef(input.doRef)) {
       await tx`update notify_dispatch set departed_on = null, departed_at = null, departed_plate = null, departed_driver = null,
                       departed_by = null, updated_by = ${input.by}, updated_at = now() where do_id = ${input.doRef}`;
     }
+    return { wasOut: true };
+  });
+}
+
+/**
+ * §23.14 C1, optional: the reason a DO in the queue is late, set from the
+ * Dashboard. `code` null clears it.
+ */
+export async function setHold(
+  db: AnySql,
+  input: { doRef: string; code: unknown; note: unknown; by: string; source?: ChangeSource },
+): Promise<void> {
+  const hold = input.code == null || input.code === "" ? null : parseHold(input.code, input.note);
+  await db.begin(async (tx: AnySql) => {
+    let [cur] = (await tx.unsafe(`select ${PLAN_COLS} from kd_plan where do_ref = $1 for update`, [input.doRef])) as PlanRow[];
+    if (cur && (cur.status === "out" || cur.status === "cancelled")) {
+      throw new DispatchError(`${cur.no_do} ${cur.status === "out" ? "sudah keluar gerbang" : "sudah dibatalkan"}.`, 409);
+    }
+    if (!cur) {
+      if (!hold) return;
+      const f = await loadDo(tx, input.doRef);
+      [cur] = (await tx.unsafe(
+        `insert into kd_plan (do_ref, source, no_do, so_no, status, created_by, updated_by)
+         values ($1, $2, $3, $4, 'unplanned', $5, $5) returning ${PLAN_COLS}`,
+        [input.doRef, f.source, f.noDo, f.soNo, input.by],
+      )) as PlanRow[];
+    }
+    const was = holdLabel(cur!.hold_reason, cur!.hold_note);
+    const now = hold ? holdLabel(hold.code, hold.note) : null;
+    if (was === now) return;
+    await tx`update kd_plan set hold_reason = ${hold?.code ?? null}, hold_note = ${hold?.note ?? null},
+                    updated_by = ${input.by}, updated_at = now() where id = ${cur!.id}`;
+    await logChange(tx, cur!, "alasan", was, now, input.by, null, { source: input.source ?? null, hold: hold?.code ?? null });
   });
 }
 
@@ -671,31 +805,42 @@ export interface FeedRow {
   to_v: string | null;
   by_name: string | null;
   reason: string | null;
+  source: ChangeSource | null;
+  hold_reason: HoldCode | null;
   at: Date;
+  /** This reader's own mark (§23.14 C2). */
   seen_at: Date | null;
   seen_by: string | null;
 }
 
 /**
  * "Perubahan Pengiriman Terbaru" (§23.3): changes to a plan after it was made —
- * driver, truck, date, cancellations, re-sends — newest first, all of them
- * (no "+80 lainnya" cut-off). `unseenOnly` hides what was marked seen.
+ * driver, truck, date, cancellations, re-sends, hold reasons — newest first,
+ * all of them (no "+80 lainnya" cut-off). The admin and the manager each mark
+ * it seen on their own (§23.14 C2); `unseenOnly` hides what this reader marked.
  */
-export async function changeFeed(db: AnySql, days: number, unseenOnly: boolean): Promise<FeedRow[]> {
+export async function changeFeed(db: AnySql, days: number, unseenOnly: boolean, role: FeedRole = "admin"): Promise<FeedRow[]> {
+  const mgr = role === "manager";
   return db<FeedRow[]>`
-    select g.id::text, g.do_ref, p.no_do, p.so_no, g.field, g.from_v, g.to_v, g.by_name, g.reason, g.at, g.seen_at, g.seen_by
+    select g.id::text, g.do_ref, p.no_do, p.so_no, g.field, g.from_v, g.to_v, g.by_name, g.reason, g.source, g.hold_reason, g.at,
+           case when ${mgr} then g.seen_manager_at else g.seen_admin_at end as seen_at,
+           case when ${mgr} then g.seen_manager_by else g.seen_admin_by end as seen_by
       from kd_plan_log g join kd_plan p on p.id = g.plan_id
      where g.at >= now() - make_interval(days => ${days})
        and g.from_v is not null
-       and g.field in ('driver', 'plat', 'tanggal', 'status', 'cara', 'ekspedisi')
-       and (${!unseenOnly} or g.seen_at is null)
+       and g.field in ('driver', 'plat', 'tanggal', 'status', 'cara', 'ekspedisi', 'alasan')
+       and (${!unseenOnly} or (case when ${mgr} then g.seen_manager_at else g.seen_admin_at end) is null)
      order by g.at desc, g.id desc`;
 }
 
-/** "Tandai sudah dilihat": the given rows, or every unseen one. */
-export async function markSeen(db: AnySql, ids: string[] | "all", by: string): Promise<number> {
-  const r = ids === "all"
-    ? await db`update kd_plan_log set seen_at = now(), seen_by = ${by} where seen_at is null and from_v is not null returning id`
-    : await db`update kd_plan_log set seen_at = now(), seen_by = ${by} where id = any(${ids.filter((x) => /^\d+$/.test(x))}::bigint[]) and seen_at is null returning id`;
+/** "Tandai sudah dilihat": the given rows, or every unseen one — for this reader only. */
+export async function markSeen(db: AnySql, ids: string[] | "all", by: string, role: FeedRole = "admin"): Promise<number> {
+  const only = ids === "all" ? null : ids.filter((x) => /^\d+$/.test(x));
+  if (only && !only.length) return 0;
+  const r = role === "manager"
+    ? await db`update kd_plan_log set seen_manager_at = now(), seen_manager_by = ${by}
+                where seen_manager_at is null and from_v is not null and (${only === null} or id = any(${only ?? []}::bigint[])) returning id`
+    : await db`update kd_plan_log set seen_admin_at = now(), seen_admin_by = ${by}
+                where seen_admin_at is null and from_v is not null and (${only === null} or id = any(${only ?? []}::bigint[])) returning id`;
   return r.length;
 }

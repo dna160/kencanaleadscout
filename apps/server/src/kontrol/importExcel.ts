@@ -19,7 +19,7 @@ import * as XLSX from "xlsx";
 import type { Sql } from "../db/client.js";
 import { DispatchError } from "../notify/dispatch.js";
 import { normalizePlate } from "../notify/factory.js";
-import { addManualDo, savePlan, type PlanMode } from "./plan.js";
+import { addManualDo, holdFromText, savePlan, setHold, type PlanMode } from "./plan.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -237,6 +237,9 @@ export async function applyImport(db: AnySql, buffer: Buffer, date: string, by: 
         doRef, date, mode: r.mode, driver: r.driver, driverPhone: r.phone, plate: r.plate, trip: r.trip,
         ekspedisiName: r.ekspedisi, note: r.note, reason: "impor Excel (darurat)", by, now,
       });
+      // §23.14 C1: a Keterangan that reads as a hold ("Pending karena proses rework") carries its category.
+      const hold = holdFromText(r.note);
+      if (hold) await setHold(db, { doRef, code: hold.code, note: hold.note, by, source: "excel" });
       out.push({ line: r.line, no_do: r.no_do, ok: true, told: res.told, error: null });
     } catch (err) {
       if (!(err instanceof DispatchError)) throw err;

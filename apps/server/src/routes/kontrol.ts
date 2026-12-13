@@ -20,13 +20,13 @@ import { getSql } from "../db/client.js";
 import { DispatchError } from "../notify/dispatch.js";
 import { holdFor, wibDate } from "../notify/rules.js";
 import {
-  checkRolePin, gateExit, gateList, gateUndo, guardByPin, listGuards, ROLES, rolesSet, saveGuard, setRolePin, spbList, spbReceive,
+  checkRolePin, gateExit, gateList, gateUndo, guardByPin, listGuards, returnable, ROLES, rolesSet, saveGuard, setRolePin, spbList, spbReceive,
   spbSent, tripsOn, type Guard, type Role,
 } from "../kontrol/gate.js";
 import { applyImport, importLog, previewImport } from "../kontrol/importExcel.js";
 import {
-  addManualDo, cancelPlan, changeFeed, DRIVER_KINDS, drivers, ensureDriver, findDo, markResend, markSeen, MODES, planLog, queue,
-  savePlan, setPriority, tunda, vehicles, type DriverKind, type PlanMode,
+  addManualDo, cancelPlan, changeFeed, DRIVER_KINDS, drivers, ensureDriver, findDo, HOLD_REASONS, markResend, markSeen, MODES, planLog, queue,
+  savePlan, setHold, setPriority, tunda, vehicles, type ChangeSource, type DriverKind, type FeedRole, type PlanMode,
 } from "../kontrol/plan.js";
 import { exportXlsx, metrics, type ExportKind } from "../kontrol/reports.js";
 import { addDaysIso } from "../notify/messages.js";
@@ -124,6 +124,16 @@ async function run<T>(reply: FastifyReply, fn: () => Promise<T>): Promise<T | un
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : null);
+
+/**
+ * Which reader of the change feed this is (§23.14 C2). The master token reads
+ * as the view that sent it (x-kd-role), the admin by default.
+ */
+function feedRole(r: Role | "master", req: FastifyRequest): FeedRole {
+  if (r === "manager" || r === "admin") return r;
+  return hdr(req, "x-kd-role") === "manager" ? "manager" : "admin";
+}
+const sourceOf = (r: Role | "master", req: FastifyRequest): ChangeSource => feedRole(r, req);
 const numOrNull = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));
 
 export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
@@ -134,7 +144,7 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
     const [row] = await db<{ n: number }[]>`select count(*)::int as n from kd_guards where active`;
-    return { roles: await rolesSet(db), guards: row?.n ?? 0, today: wibDate(new Date()), mode: config.notify.live };
+    return { roles: await rolesSet(db), guards: row?.n ?? 0, today: wibDate(new Date()), mode: config.notify.live, holdReasons: HOLD_REASONS };
   });
 
   app.get("/api/kd/queue", async (req, reply) => {
@@ -274,14 +284,17 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/kd/tunda", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    if (!(await role(db, req, reply, ["manager", "admin"]))) return;
+    const who = await role(db, req, reply, ["manager", "admin"]);
+    if (!who) return;
     const by = needActor(req, reply);
     if (!by) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const doRef = str(b["doRef"]);
     if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
     const date = b["date"] == null || b["date"] === "" ? null : str(b["date"]);
-    const r = await run(reply, () => tunda(db, { doRef, toDate: date, by, now: new Date() }));
+    // §23.14 C1: Tunda needs a category (and a note for "lain").
+    const hold = { code: str(b["holdCode"]) as never, note: str(b["holdNote"]) };
+    const r = await run(reply, () => tunda(db, { doRef, toDate: date, hold, by, source: sourceOf(who, req), now: new Date() }));
     if (r) return { ok: true, ...r };
   });
 
@@ -362,17 +375,52 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  /** "Perlu dikirim ulang" (D16): an out DO came back; it returns to the queue. */
+  /**
+   * "Perlu dikirim ulang" (D16) with a category (§23.14 C1). Admin and manager
+   * mark a DO that went out; the gate (guard PIN, no x-kd-role) also marks a DO
+   * on today's list that will not leave (C3, "Barang kembali").
+   */
   app.post("/api/kd/resend", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    let by: string | null;
+    let source: ChangeSource;
+    if (!masterToken(req) && !hdr(req, "x-kd-role")) {
+      const g = await guard(db, req, reply);
+      if (!g) return;
+      by = g.name;
+      source = "gate";
+    } else {
+      const who = await role(db, req, reply, ["admin", "manager"]);
+      if (!who) return;
+      by = needActor(req, reply);
+      if (!by) return;
+      source = sourceOf(who, req);
+    }
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const doRef = str(b["doRef"]);
+    if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
+    const r = await run(reply, () =>
+      markResend(db, { doRef, reason: str(b["reason"]), code: b["holdCode"], by: by!, source, allowNotOut: source === "gate" }),
+    );
+    if (r) {
+      if (source === "gate") req.log.info({ guard: by, doRef, wasOut: r.wasOut }, "kontrol: gate marked perlu dikirim ulang");
+      return { ok: true, ...r };
+    }
+  });
+
+  /** §23.14 C1, optional: why a DO in the queue is late (null clears). */
+  app.post("/api/kd/hold", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    const who = await role(db, req, reply, ["manager", "admin"]);
+    if (!who) return;
     const by = needActor(req, reply);
     if (!by) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const doRef = str(b["doRef"]);
     if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
-    await run(reply, () => markResend(db, { doRef, reason: str(b["reason"]), by }));
+    await run(reply, () => setHold(db, { doRef, code: b["holdCode"] ?? null, note: b["holdNote"], by, source: sourceOf(who, req) }));
     if (!reply.sent) return { ok: true };
   });
 
@@ -394,21 +442,23 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/kd/feed", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    const who = await role(db, req, reply, ["admin", "manager"]);
+    if (!who) return;
     const q = req.query as { days?: string; all?: string };
     const days = Math.min(Math.max(Number(q.days) || 7, 1), 90);
-    return { feed: await changeFeed(db, days, q.all !== "1") };
+    return { feed: await changeFeed(db, days, q.all !== "1", feedRole(who, req)) };
   });
 
   app.post("/api/kd/feed/seen", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    if (!(await role(db, req, reply, ["admin", "manager"]))) return;
+    const who = await role(db, req, reply, ["admin", "manager"]);
+    if (!who) return;
     const by = needActor(req, reply);
     if (!by) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const ids = b["all"] === true ? "all" : Array.isArray(b["ids"]) ? (b["ids"] as unknown[]).map(String) : [];
-    return { ok: true, n: await markSeen(db, ids, by) };
+    return { ok: true, n: await markSeen(db, ids, by, feedRole(who, req)) };
   });
 
   /** "Cek status DO": any DO by DO, SO, customer or driver. */
@@ -424,11 +474,14 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/kd/dash", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    if (!(await role(db, req, reply, ["manager", "admin"]))) return;
+    const who = await role(db, req, reply, ["manager", "admin"]);
+    if (!who) return;
     const today = wibDate(new Date());
     const q = str((req.query as { date?: unknown }).date);
     const date = q && ISO.test(q) ? q : today;
-    const [trips, spb, imports, feed] = await Promise.all([tripsOn(db, date), spbList(db, today), importLog(db, 30), changeFeed(db, 7, true)]);
+    const [trips, spb, imports, feed] = await Promise.all([
+      tripsOn(db, date), spbList(db, today), importLog(db, 30), changeFeed(db, 7, true, feedRole(who, req)),
+    ]);
     return { date, trips, spb: { counts: spb.counts, outstanding: spb.outstanding }, imports, feed };
   });
 
@@ -513,6 +566,16 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
       holdMinutes: holdFor("delivery_departed", config.notify.holdMinutes),
       trucks: await gateList(db, today),
     };
+  });
+
+  /** "Barang kembali" (§23.14 C3): DOs that went out in the last 14 days, by DO, SO or plate. */
+  app.get("/api/kd/gate/returns", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    const g = await guard(db, req, reply);
+    if (!g) return;
+    const q = str((req.query as { q?: unknown }).q) ?? "";
+    return { rows: await returnable(db, q, wibDate(new Date())) };
   });
 
   app.post("/api/kd/gate/exit", async (req, reply) => {

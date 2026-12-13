@@ -10,7 +10,7 @@
 import * as XLSX from "xlsx";
 import type { Sql } from "../db/client.js";
 import { addDaysIso } from "../notify/messages.js";
-import { queue } from "./plan.js";
+import { HOLD_REASONS, holdLabel, queue, type HoldCode } from "./plan.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -30,6 +30,11 @@ export interface Metrics {
   spbCycle: { outToSentDays: number | null; sentToReceivedDays: number | null; outToReceivedDays: number | null; n: number };
   trips: { k: string; vendor: string | null; kind: string | null; trips: number; dos: number; sheets: number; m2: number }[];
   notices: { deliveries: number; mv3: number; mv5: number; mv3LeadHours: number | null };
+  /** §23.14 C1: DOs held and days held, per category per month and per customer. */
+  holds: {
+    byCategory: { month: string; code: HoldCode; label: string; dos: number; days: number; avgDays: number | null }[];
+    byCustomer: { customer: string; code: HoldCode; label: string; dos: number; days: number }[];
+  };
 }
 
 /** First planned date of each plan: the earliest "rencana" log row ("YYYY-MM-DD · mode"). */
@@ -124,6 +129,37 @@ export async function metrics(db: AnySql, from: string, to: string, today: strin
       left join lateral (select min(l.sent_at) as sent_at from notify_ledger l where l.subject_ref = dep.do_id and l.recipient_role = 'customer'
                            and l.milestone in ('delivery_scheduled', 'delivery_changed') and l.status = any(${SENT})) s3 on true`;
 
+  // §23.14 C1: a DO counts from its first hold in the range; days held run to the gate exit (or today).
+  const held = await db<{ month: string; code: HoldCode; customer: string | null; days: number }[]>`
+    with h as (
+      select g.plan_id, min(g.at) as first_at,
+             (array_agg(g.hold_reason order by g.at desc, g.id desc))[1] as code
+        from kd_plan_log g
+       where g.hold_reason is not null
+         and (g.at at time zone 'Asia/Jakarta')::date >= ${from}::date and (g.at at time zone 'Asia/Jakarta')::date < ${toEx}::date
+       group by g.plan_id)
+    select to_char((h.first_at at time zone 'Asia/Jakarta')::date, 'YYYY-MM') as month, coalesce(p.hold_reason, h.code) as code,
+           coalesce(m.customer, so.customer_name_text) as customer,
+           greatest(0, coalesce((p.out_at at time zone 'Asia/Jakarta')::date, ${today}::date) - (h.first_at at time zone 'Asia/Jakarta')::date)::int as days
+      from h join kd_plan p on p.id = h.plan_id
+      left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
+      left join lateral (select customer_name_text from erp_so_header where po_no = p.so_no order by erp_updated_at desc nulls last limit 1) so on true`;
+  const byCat = new Map<string, Metrics["holds"]["byCategory"][number]>();
+  const byCust = new Map<string, Metrics["holds"]["byCustomer"][number]>();
+  for (const h of held as { month: string; code: HoldCode; customer: string | null; days: number }[]) {
+    const label: string = HOLD_REASONS[h.code as HoldCode] ?? h.code;
+    const c = byCat.get(`${h.month}|${h.code}`) ?? { month: h.month, code: h.code, label, dos: 0, days: 0, avgDays: null };
+    c.dos += 1;
+    c.days += h.days;
+    c.avgDays = r1(c.days / c.dos);
+    byCat.set(`${h.month}|${h.code}`, c);
+    const customer = h.customer?.trim() || "(tanpa pelanggan)";
+    const u = byCust.get(`${customer}|${h.code}`) ?? { customer, code: h.code, label, dos: 0, days: 0 };
+    u.dos += 1;
+    u.days += h.days;
+    byCust.set(`${customer}|${h.code}`, u);
+  }
+
   return {
     from,
     to,
@@ -147,6 +183,10 @@ export async function metrics(db: AnySql, from: string, to: string, today: strin
     spbCycle: { outToSentDays: r1(spb?.o2s), sentToReceivedDays: r1(spb?.s2r), outToReceivedDays: r1(spb?.o2r), n: spb?.n ?? 0 },
     trips,
     notices: { deliveries: nt?.deliveries ?? 0, mv3: nt?.mv3 ?? 0, mv5: nt?.mv5 ?? 0, mv3LeadHours: r1(nt?.lead) },
+    holds: {
+      byCategory: [...byCat.values()].sort((a, b) => a.month.localeCompare(b.month) || b.dos - a.dos),
+      byCustomer: [...byCust.values()].sort((a, b) => b.days - a.days || b.dos - a.dos),
+    },
   };
 }
 
@@ -222,6 +262,7 @@ export async function exportXlsx(db: AnySql, kind: ExportKind, from: string, to:
            coalesce(to_char(p.plan_date, 'YYYY-MM-DD'), '') as "Tanggal rencana", p.status as "Status",
            coalesce(to_char(p.out_at at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI'), '') as "Keluar gerbang",
            coalesce(p.out_by, '') as "Security", case when p.priority then 'Ya' else '' end as "Prioritas Manager",
+           coalesce(p.hold_reason || '|' || coalesce(p.hold_note, ''), '') as "Alasan tertunda",
            case when p.source = 'manual' then 'Manual' else 'Selaras' end as "Sumber",
            coalesce(m.sheets, ln.sheets, 0)::float8 as "Qty Lembar", coalesce(m.m2, ln.m2, 0)::float8 as "Qty M2",
            coalesce(p.note, '') as "Keterangan"
@@ -242,7 +283,7 @@ export async function exportXlsx(db: AnySql, kind: ExportKind, from: string, to:
     select x.no_sj, coalesce(x.so_no, ''), coalesce(to_char(d.sj_date, 'YYYY-MM-DD'), ''), coalesce(h.sales_name_text, ''),
            coalesce(m.customer, h.customer_name_text, ''), coalesce(m.address, h.alamat_kirim, ''),
            case x.mode when 'diambil' then 'Diambil' else coalesce(x.driver, '') end, coalesce(x.plate, ''), coalesce(t.trip, 1),
-           '', 'out', to_char(x.departed_at at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI'), coalesce(x.by_name, ''), '',
+           '', 'out', to_char(x.departed_at at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI'), coalesce(x.by_name, ''), '', '',
            case when x.do_id like 'm:%' then 'Manual' else 'Selaras' end,
            coalesce(m.sheets, ln.sheets, 0)::float8, coalesce(m.m2, ln.m2, 0)::float8,
            case when x.returned_at is not null then 'kembali (perlu dikirim ulang)' else '' end
@@ -259,7 +300,12 @@ export async function exportXlsx(db: AnySql, kind: ExportKind, from: string, to:
      where ${kind === "bulanan"}::boolean = true and x.undone_at is null
        and (x.departed_at at time zone 'Asia/Jakarta')::date >= ${from}::date and (x.departed_at at time zone 'Asia/Jakarta')::date < ${toEx}::date
      order by 1`;
-  for (const r of rows) r["Status"] = STATUS_ID[String(r["Status"])] ?? r["Status"];
+  for (const r of rows) {
+    r["Status"] = STATUS_ID[String(r["Status"])] ?? r["Status"];
+    const a = String(r["Alasan tertunda"] ?? "");
+    const cut = a.indexOf("|");
+    r["Alasan tertunda"] = cut < 0 ? "" : holdLabel(a.slice(0, cut), a.slice(cut + 1) || null) ?? "";
+  }
   if (kind === "bulanan") {
     const days = new Map<string, { DO: number; Lembar: number; "m²": number }>();
     for (const r of rows) {

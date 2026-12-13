@@ -17,8 +17,9 @@ import type { Sql } from "../db/client.js";
 import { insertEvents } from "../events/store.js";
 import { DispatchError } from "../notify/dispatch.js";
 import { normalizePlate } from "../notify/factory.js";
+import { addDaysIso } from "../notify/messages.js";
 import { wibDate } from "../notify/rules.js";
-import { ensureDriver, ensureVehicle, isManualRef, SHEET_M2, type DriverKind, type PlanMode } from "./plan.js";
+import { ensureDriver, ensureVehicle, isManualRef, SHEET_M2, type DriverKind, type HoldCode, type PlanMode } from "./plan.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -126,6 +127,9 @@ export interface GateDo {
   items: string | null;
   priority: boolean;
   resend_n: number;
+  /** §23.14 C1: why it was held, for the "pendingan" line (internal). */
+  hold_reason: HoldCode | null;
+  hold_note: string | null;
   status: "planned" | "out";
   out_at: Date | null;
   out_by: string | null;
@@ -153,7 +157,7 @@ export async function gateList(db: AnySql, today: string): Promise<Truck[]> {
            coalesce(m.customer, h.customer_name_text) as customer, coalesce(m.address, h.alamat_kirim) as address,
            to_char(p.plan_date, 'YYYY-MM-DD') as plan_date, p.mode, p.driver_name, p.driver_phone, dr.kind as driver_kind,
            p.vehicle_plate, p.trip, p.ekspedisi_name, coalesce(m.sheets, ln.sheets, 0)::float8 as sheets, coalesce(m.items, ln.items) as items,
-           p.priority, p.resend_n, p.status, p.out_at, p.out_by, p.departure_id::text, msg.status as msg_status
+           p.priority, p.resend_n, p.hold_reason, p.hold_note, p.status, p.out_at, p.out_by, p.departure_id::text, msg.status as msg_status
       from kd_plan p
       left join kd_drivers dr on dr.id = p.driver_id
       left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
@@ -192,6 +196,43 @@ export async function gateList(db: AnySql, today: string): Promise<Truck[]> {
 }
 
 // ── Keluar ───────────────────────────────────────────────────────────────────
+
+/** How far back the gate's "Barang kembali" looks for a DO that went out (§23.14 C3). */
+export const RETURN_LOOKBACK_DAYS = 14;
+
+export interface ReturnRow {
+  do_ref: string;
+  no_do: string;
+  so_no: string | null;
+  customer: string | null;
+  driver_name: string | null;
+  vehicle_plate: string | null;
+  out_at: Date;
+  out_by: string | null;
+}
+
+/**
+ * "Barang kembali" (§23.14 C3): DOs that went out in the last 14 days, by DO,
+ * SO or plate (spaces ignored, so "B9012KCN" finds "B 9012 KCN").
+ */
+export async function returnable(db: AnySql, q: string, today: string): Promise<ReturnRow[]> {
+  const needle = q.trim().slice(0, 40);
+  if (needle.length < 3) return [];
+  const like = `%${needle.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+  const bare = `%${needle.replace(/\s+/g, "").replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+  const from = addDaysIso(today, -RETURN_LOOKBACK_DAYS);
+  return db<ReturnRow[]>`
+    select p.do_ref, p.no_do, p.so_no, coalesce(m.customer, h.customer_name_text) as customer,
+           p.driver_name, p.vehicle_plate, p.out_at, p.out_by
+      from kd_plan p
+      left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
+      left join lateral (
+        select customer_name_text from erp_so_header where po_no = p.so_no order by erp_updated_at desc nulls last limit 1) h on p.source = 'selaras'
+     where p.status = 'out' and (p.out_at at time zone 'Asia/Jakarta')::date >= ${from}::date
+       and (p.no_do ilike ${like} or p.so_no ilike ${like} or replace(coalesce(p.vehicle_plate, ''), ' ', '') ilike ${bare})
+     order by p.out_at desc
+     limit 20`;
+}
 
 export interface ExitInput {
   guard: Guard;
@@ -261,16 +302,16 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
         const d = await ensureDriver(tx, fixDriver, null);
         driver = d.name;
         driverId = d.id;
-        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason)
-                 values (${p.id}, ${p.do_ref}, 'driver', ${p.driver_name}, ${d.name}, ${`${by} (gerbang)`}, ${reason})`;
+        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason, source)
+                 values (${p.id}, ${p.do_ref}, 'driver', ${p.driver_name}, ${d.name}, ${`${by} (gerbang)`}, ${reason}, 'gate')`;
         await tx`update kd_plan set driver_id = ${d.id}, driver_name = ${d.name}, driver_phone = ${d.phone} where id = ${p.id}`;
       }
       if (p.mode !== "diambil" && plate && plate !== p.vehicle_plate) {
         await ensureVehicle(tx, plate);
         // An app courier's plate (D17) is typed here for the first time: not a correction.
         const typedFirst = p.vehicle_plate === null;
-        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason)
-                 values (${p.id}, ${p.do_ref}, 'plat', ${p.vehicle_plate}, ${plate}, ${`${by} (gerbang)`}, ${typedFirst ? null : reason})`;
+        await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, reason, source)
+                 values (${p.id}, ${p.do_ref}, 'plat', ${p.vehicle_plate}, ${plate}, ${`${by} (gerbang)`}, ${typedFirst ? null : reason}, 'gate')`;
         await tx`update kd_plan set vehicle_plate = ${plate} where id = ${p.id}`;
       }
 
@@ -303,8 +344,8 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
         returning id::text`;
       await tx`update kd_plan set status = 'out', out_at = ${input.now}, out_by = ${by}, departure_id = ${dep!.id},
                       updated_by = ${by}, updated_at = now() where id = ${p.id}`;
-      await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
-               values (${p.id}, ${p.do_ref}, 'status', 'planned', 'out', ${by})`;
+      await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, source)
+               values (${p.id}, ${p.do_ref}, 'status', 'planned', 'out', ${by}, 'gate')`;
       await tx`
         insert into kd_spb (do_ref, plan_id, no_do, so_no, expected_since) values (${p.do_ref}, ${p.id}, ${p.no_do}, ${p.so_no}, ${input.now})
         on conflict (do_ref) do update set plan_id = excluded.plan_id, expected_since = excluded.expected_since, received_at = null,
@@ -385,8 +426,8 @@ export async function gateUndo(db: AnySql, departureId: string, by: string): Pro
     if (dep.plan_id) {
       await tx`update kd_plan set status = 'planned', out_at = null, out_by = null, departure_id = null,
                       updated_by = ${by}, updated_at = now() where id = ${dep.plan_id}`;
-      await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name)
-               values (${dep.plan_id}, ${dep.do_id}, 'status', 'out', 'planned (batal keluar)', ${by})`;
+      await tx`insert into kd_plan_log (plan_id, do_ref, field, from_v, to_v, by_name, source)
+               values (${dep.plan_id}, ${dep.do_id}, 'status', 'out', 'planned (batal keluar)', ${by}, 'gate')`;
     }
     if (!isManualRef(dep.do_id)) {
       await tx`update notify_dispatch set departed_on = null, departed_at = null, departed_plate = null, departed_driver = null,

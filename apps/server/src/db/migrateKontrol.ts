@@ -139,8 +139,6 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
   await db`alter table kd_plan add column if not exists priority boolean not null default false`;
   // The change feed (§23.3 "Perubahan Pengiriman Terbaru"): a reason per change, "Tandai sudah dilihat".
   await db`alter table kd_plan_log add column if not exists reason  text`;
-  await db`alter table kd_plan_log add column if not exists seen_at timestamptz`;
-  await db`alter table kd_plan_log add column if not exists seen_by text`;
   await db`create index if not exists kd_plan_log_at_idx on kd_plan_log (at desc)`;
   // A departure that came back (Perlu dikirim ulang) no longer blocks the next exit.
   await db`alter table notify_departures add column if not exists returned_at timestamptz`;
@@ -182,4 +180,27 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
       rows_read int not null default 0,
       rows_ok   int not null default 0
     )`;
+  // §23.14 C1: why a DO is held ("alasan tertunda"), from Kontrol DO's fixed list; internal only.
+  await db`alter table kd_plan add column if not exists hold_reason text`;
+  await db`alter table kd_plan add column if not exists hold_note   text`;
+  await db`alter table kd_plan_log add column if not exists hold_reason text`;
+  // Who made the change: admin, manager, gate, excel or system (Kontrol DO's "sumber").
+  await db`alter table kd_plan_log add column if not exists source text`;
+  // §23.14 C2: the change feed is marked seen separately by the admin and the manager.
+  await db`alter table kd_plan_log add column if not exists seen_admin_at   timestamptz`;
+  await db`alter table kd_plan_log add column if not exists seen_admin_by   text`;
+  await db`alter table kd_plan_log add column if not exists seen_manager_at timestamptz`;
+  await db`alter table kd_plan_log add column if not exists seen_manager_by text`;
+  // The one shared mark (seen_at/seen_by, 13 Dec) counts as seen by both, then goes.
+  await db.unsafe(`
+    do $$ begin
+      if exists (select 1 from information_schema.columns
+                  where table_schema = current_schema() and table_name = 'kd_plan_log' and column_name = 'seen_at') then
+        update kd_plan_log set seen_admin_at = seen_at, seen_admin_by = seen_by,
+                               seen_manager_at = seen_at, seen_manager_by = seen_by
+         where seen_at is not null;
+        alter table kd_plan_log drop column seen_at;
+        alter table kd_plan_log drop column if exists seen_by;
+      end if;
+    end $$`);
 }

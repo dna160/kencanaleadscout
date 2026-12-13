@@ -1266,11 +1266,11 @@ Each one needs data from both sides (Selaras and the factory flow), which is why
 | 9f | Sales and Accounting (SPB) pages |
 | 9g | Kabar Pesanan: MV3 on `do.planned`, new wording, ekspedisi variant, status templates, 13:00 to the group, order changes to sales only |
 | 9h | Metrics (§23.8a) on the Dashboard; test cases (§23.9); parallel run; history import; switch; retire Lovable |
-| 9i | §23.14 changes: C1 pending reason, C2 seen per role, C3 Kirim ulang from the gate (Barang kembali); not blocking the cut-over |
+| 9i | §23.14 changes: C1 pending reason, C2 seen per role, C3 Kirim ulang from the gate (Barang kembali); not blocking the cut-over. **Built 13 Dec.** |
 
 ### 23.13 Build status (2026-12-13)
 
-Built: 9b–9g, the parts of 9h that need no owner input (metrics on the Dashboard, exports), and the §23.9 cases as automated tests (`apps/server/test/kontrol.test.ts`). The 13 Dec revision (D15–D19, the fuller §23.3) is built in. Not built: 9a (needs the owner), the history import (needs 9a's export), the transfer tables (needs 9a's mapping), and the 9h rollout steps.
+Built: 9b–9g, 9i (§23.14; see "Build (WP-9i)" there), the parts of 9h that need no owner input (metrics on the Dashboard, exports), and the §23.9 cases as automated tests (`apps/server/test/kontrol.test.ts`). The 13 Dec revision (D15–D19, the fuller §23.3) is built in. Not built: 9a (needs the owner), the history import (needs 9a's export), the transfer tables (needs 9a's mapping), and the 9h rollout steps.
 
 **Where it lives.**
 - One page, `/kontrol-do`, with five views: `#rencana` (admin gudang), `#gerbang` (satpam), `#dashboard` (manager/HO), `#sales` (DO Harian), `#spb` (accounting). `/kirim` now redirects to `#gerbang`.
@@ -1324,7 +1324,7 @@ SO-to-door is not yet split by customer segment: the mirror has no segment field
 - **Tables.** Tables are prefixed `kd_` (`kd_plan`, `kd_plan_log`, `kd_manual_do`, `kd_drivers`, `kd_vehicles`, `kd_guards`, `kd_access`, `kd_spb`, `kd_trips`, `kd_import_log`).
   - `kd_trips` is §23.7's `do_trips`: one row per truck per Keluar press; undoing every DO on it removes it.
   - `kd_spb` is `spb_returns`, plus `sent_from_factory_at`/`sent_by`/`receiver_name`.
-- **One row per DO.** `kd_plan` keeps one current row per DO. The date history is in `kd_plan_log`, which also feeds "Driver berubah", the change feed (with `reason`, `seen_at`) and the on-time metric.
+- **One row per DO.** `kd_plan` keeps one current row per DO. The date history is in `kd_plan_log`, which also feeds "Driver berubah", the change feed (with `reason`, `source`, `hold_reason` and a seen mark per reader, §23.14 C2) and the on-time metric.
 - **Statuses.** `kd_plan.status` adds `resend` (Perlu dikirim ulang) and `unplanned` (a DO that only carries the Prioritas Manager flag). "Tanpa supir" is a planned delivery with neither driver nor truck.
 - **`biaya`.** The column stays, for the one-off history import; nothing writes it any more (D18).
 - **Prioritas Manager** is set by the manager on the Dashboard, as in Kontrol DO (§23.14).
@@ -1401,6 +1401,29 @@ SO-to-door is not yet split by customer segment: the mirror has no segment field
 4. The Excel fallback maps "Pending karena proses rework" to `rework`.
 
 **Work package 9i:** C1–C3 and their tests. It does not block the cut-over.
+
+**Build (WP-9i, 13 Dec 2026).** C1–C3 are built, with the four tests above plus the keyword mapping (`apps/server/test/kontrol.test.ts`).
+- **C1.**
+  - **Where it is asked:** Tunda (Dashboard) and every Kirim ulang (admin, manager, gate) take a category, plus a note for `lain`. Kirim ulang also needs a reason text, which doubles as the note.
+  - **Optional reason:** "Alasan tertunda" on Dashboard queue rows that are late (in the queue since an earlier day, pendingan, ditunda or perlu dikirim ulang). It can be changed or cleared.
+  - **Storage:** `kd_plan.hold_reason` and `hold_note`, and `kd_plan_log.hold_reason` on the row that set it.
+  - **Shown on:** chips in the queues, the Gerbang "pendingan {tanggal} · {alasan}" line, Cek status, and the Daftar DO export ("Alasan tertunda" column).
+  - **After the DO leaves:** the reason stays on it, shown as "Sempat tertunda", because the metric needs it.
+  - **Metric:** Dashboard → Metrik, "Alasan tertunda", per category per month and per customer. A DO counts once from its first hold in the range. Days held run from that first hold to the gate exit, or to today.
+- **C1, Excel.** Kontrol DO's codes are taken as they are. Free text is mapped by keyword only when it reads as a hold (pending, tunda, tertunda, hold, belum siap, rework, tunggu, stok kurang). Such text with no category keyword goes to `lain` with the text as the note.
+  - **Deviation:** an ordinary Keterangan ("telp dulu sebelum kirim") is not made a hold. Otherwise every note would mark its DO as held.
+- **C2.**
+  - **Columns:** `seen_admin_at`/`by` and `seen_manager_at`/`by` replace `seen_at`/`seen_by`. The migration copies an existing shared mark to both, then drops the old columns.
+  - **Who marks which:** Rencana's "Perubahan (N)" counts and marks the admin's rows; Dashboard → Perubahan counts and marks the manager's. The /notify token reads as the view it is used from.
+- **C3.**
+  - **Barang kembali:** Gerbang → "Barang kembali…" searches DOs out in the last 14 days by DO, SO or plate (spaces ignored). Each DO on today's list also has "Tidak jadi keluar…".
+  - **Recording:** both record the guard's name with source `gate` in the change feed. Nobody is messaged at the mark.
+  - **A DO that never left** goes to Perlu dikirim ulang without counting as a re-send. Planned again, the customer gets the usual date-change notice if a date was already given, not "Pengiriman ulang".
+  - **Deviation:** "Batal kirim ulang" (clearing the flag) is not built. Planning the DO again clears it.
+- **Source on every change.** `kd_plan_log.source` holds `admin`, `manager`, `gate` or `excel` (`system` is reserved), and the feed shows it next to the name.
+- **Two fixes found while building.**
+  - **Tunda to the same date:** a Tunda to the date already planned used to change the plan and then fail. It is now refused before anything changes.
+  - **Tunda on a flag-only DO:** a DO that only carried Prioritas (or a reason) used to lose its flag when Tunda'd. It now keeps it.
 
 ---
 
@@ -1494,3 +1517,4 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | 2026-12-13 | D16: re-sent goods get a fresh "Pengiriman dijadwalkan" marked pengiriman ulang; D17: guard types the plate for app couriers; D18: hired-truck costs leave planning and go to a later Finance module matched against recorded trips; D19: warehouse admin cleans the driver list (§23.2) | Owner |
 | 2026-12-13 | Revised §23 built: statuses incl. Perlu dikirim ulang and Prioritas Manager, driver types, no cost in planning, gate reasons and Centang semua, trips, SPB dikirim pabrik, change feed, Cek status, metrics, exports, Excel fallback logged (§23.13) | Build |
 | 2026-12-13 | Kontrol DO's buttons read from its code (§23.14). Changes C1 (pending reason, six categories), C2 (seen per role) and C3 (Kirim ulang from the gate) added as WP-9i | PM |
+| 2026-12-13 | WP-9i built: pending reason with six categories (required on Tunda and Kirim ulang, shown on queue, gate, Cek status, export and metrics), seen per role, Barang kembali and "Tidak jadi keluar" at the gate (§23.14 "Build") | Build |

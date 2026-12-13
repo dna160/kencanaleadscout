@@ -58,6 +58,7 @@
   .do .meta{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.5}
   .do .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
   .chip{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:3px 9px;background:#e5e7eb;color:#374151;margin:2px 4px 2px 0;white-space:nowrap}
+  .chip.long{white-space:normal;border-radius:10px;max-width:100%}
   .chip.ok{background:var(--ok-bg);color:var(--ok-ink)}
   .chip.wait{background:var(--warn-bg);color:var(--warn-ink)}
   .chip.neg{background:var(--neg-bg);color:var(--neg-ink)}
@@ -151,6 +152,8 @@
   <section id="v-gerbang" class="narrow" style="margin:0 auto" hidden>
     <div class="card" id="gHello" style="font-weight:700;font-size:16px" hidden></div>
     <div class="note">Tekan <b>Keluar</b> hanya setelah truk <b>benar-benar keluar gerbang</b>. Pelanggan dikabari "sedang dikirim" beberapa menit kemudian; selama itu masih bisa dibatalkan.</div>
+    <div style="margin-bottom:12px"><button class="btn ghost" id="gReturn" type="button">Barang kembali…</button>
+      <div class="muted" style="margin-top:4px">DO yang sudah keluar lalu kembali (ditolak, salah kirim): tandai perlu dikirim ulang.</div></div>
     <div id="gList"></div>
   </section>
 
@@ -299,10 +302,31 @@
   <div class="muted" id="tundaWhat"></div>
   <div class="fld"><label for="tDate">Tanggal baru</label><input id="tDate" type="date" /></div>
   <label class="gatechk" style="border-color:#e5e7eb;background:#f8fafc;font-weight:600;font-size:15px"><input type="checkbox" id="tUnknown" /> Tanggal belum pasti</label>
+  <div class="fld"><label for="tCode">Alasan tertunda (wajib)</label><select id="tCode" data-holdsel required></select></div>
+  <div class="fld"><label for="tNote">Keterangan <span id="tNoteReq" class="muted">(opsional)</span></label><input id="tNote" maxlength="200" autocomplete="off" /></div>
+  <p class="muted">Alasan hanya untuk internal; tidak pernah dikirim ke pelanggan.</p>
   <p class="muted" id="tundaTell"></p>
   <div class="err" id="tundaErr" hidden></div>
   <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" type="submit">Tunda</button></div>
 </form></dialog>
+
+<dialog id="holdDlg"><form class="dlg" id="holdForm" method="dialog">
+  <h3 id="holdTitle">Alasan</h3>
+  <div class="muted" id="holdWhat"></div>
+  <div class="fld"><label for="hCode">Kategori alasan</label><select id="hCode" data-holdsel required></select></div>
+  <div class="fld"><label for="hNote" id="hNoteLbl">Alasan</label><input id="hNote" maxlength="200" autocomplete="off" /></div>
+  <p class="muted" id="holdTell"></p>
+  <div class="err" id="holdErr" hidden></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn ghost" type="button" id="holdClear" hidden>Hapus alasan</button><button class="btn go" type="submit" id="holdGo">Simpan</button></div>
+</form></dialog>
+
+<dialog id="retDlg" class="wide"><div class="dlg">
+  <h3>Barang kembali</h3>
+  <div class="muted">Cari DO yang keluar dalam 14 hari terakhir: nomor DO, SO, atau plat.</div>
+  <form class="bar" id="retForm" style="margin-top:8px"><div class="grow"><label for="retQ">Cari</label><input id="retQ" type="search" autocomplete="off" placeholder="mis. 14849, SO.TO.26, B 9012" /></div><button class="btn" type="submit">Cari</button></form>
+  <div id="retOut"></div>
+  <div class="btns"><button class="btn ghost" type="button" data-close>Tutup</button></div>
+</div></dialog>
 
 <dialog id="exitDlg"><form class="dlg" id="exitForm" method="dialog">
   <h3>Truk keluar</h3>
@@ -470,6 +494,53 @@
     }, view === "gerbang" ? 30000 : 90000);
   }
 
+  // ── §23.14 C1: alasan tertunda (internal only) ─────────────────────────────
+  const HOLD = { rework: "Proses rework", produksi: "Tunggu hasil produksi", stok: "Barang belum siap / stok kurang", kendaraan: "Kendala kendaraan / supir", customer: "Permintaan customer", lain: "Kendala lainnya" };
+  const holdText = (code, note) => code ? `${HOLD[code] || code}${note ? `: ${note}` : ""}` : "";
+  document.querySelectorAll("select[data-holdsel]").forEach((sel) => {
+    sel.innerHTML = `<option value="">Pilih…</option>` + Object.entries(HOLD).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  });
+  const holdChip = (r) => !r.hold_reason || r.status === "cancelled" ? ""
+    : `<span class="chip wait long">${r.status === "out" ? "Sempat tertunda" : "Alasan"}: ${esc(holdText(r.hold_reason, r.hold_note))}</span>`;
+  // Optional reason on a DO that is late in the queue (or already has one).
+  const overdue = (r) => r.hold_reason || r.status === "delayed" || r.status === "resend"
+    || (r.status === "unplanned" && (r.age_days ?? 0) > 0) || (r.status === "planned" && r.plan_date && TODAY && r.plan_date < TODAY);
+  /**
+   * One dialog for every reason with a category: Kirim ulang (admin, manager, gate),
+   * a DO on the gate list that will not leave, and the optional queue reason.
+   * kind "resend": reason text required; "hold": note only for lainnya, can be cleared.
+   */
+  let HD = null;
+  function openHold(o) {
+    HD = o;
+    $("holdTitle").textContent = o.title;
+    $("holdWhat").textContent = o.what || "";
+    $("holdTell").textContent = o.tell || "";
+    $("hCode").value = o.code || "";
+    $("hNote").value = o.note || "";
+    $("hNoteLbl").textContent = o.kind === "resend" ? "Alasan (wajib)" : "Keterangan (wajib untuk \"lainnya\")";
+    $("hNote").placeholder = o.kind === "resend" ? "mis. ditolak pelanggan, panel tergores" : "";
+    $("holdClear").hidden = !(o.kind === "hold" && o.code);
+    $("holdGo").textContent = o.go || "Simpan";
+    $("holdErr").hidden = true;
+    $("holdDlg").showModal();
+  }
+  $("holdForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const code = $("hCode").value, note = $("hNote").value.trim();
+    const fail = (m) => { $("holdErr").hidden = false; $("holdErr").textContent = m; };
+    if (!code) return fail("Pilih kategori alasan.");
+    if (HD.kind === "resend" && !note) return fail("Tulis alasannya.");
+    if (code === "lain" && !note) return fail("Alasan \"lainnya\": tulis keterangannya.");
+    try { await HD.submit(code, note); $("holdDlg").close(); }
+    catch (e) { if (!authFail(e)) fail(e.message); }
+  });
+  ["hCode", "hNote"].forEach((id) => $(id).addEventListener("input", () => { $("holdErr").hidden = true; }));
+  ["tCode", "tNote"].forEach((id) => $(id).addEventListener("input", () => { $("tundaErr").hidden = true; }));
+  $("holdClear").addEventListener("click", async () => {
+    try { await HD.submit(null, ""); $("holdDlg").close(); } catch (e) { if (!authFail(e)) toast(e.message); }
+  });
+
   // ── Shared row rendering ──────────────────────────────────────────────────
   const MODE_LABEL = { antar: "Antar", diambil: "Diambil", ekspedisi: "Ekspedisi" };
   const noDriver = (r) => r.status === "planned" && r.mode === "antar" && !r.driver_name && !r.vehicle_plate;
@@ -501,7 +572,7 @@
       <div class="cust">${esc(r.customer || "-")}</div>
       ${r.address ? `<div class="addr">${esc(r.address)}</div>` : ""}
       <div class="meta">${[qty(r), r.items ? esc(r.items) : "", r.sj_date ? `DO ${esc(day(r.sj_date))}` : "", ageText(r), r.sales ? `Sales: ${esc(r.sales)}` : ""].filter(Boolean).join(" · ")}</div>
-      <div style="margin-top:6px">${r.priority ? `<span class="chip neg">Prioritas Manager</span>` : ""}${planChip(r)}${msgChip(r)}${r.driver_change ? `<span class="chip neg">Driver berubah ${esc(r.driver_change)}</span>` : ""}</div>
+      <div style="margin-top:6px">${r.priority ? `<span class="chip neg">Prioritas Manager</span>` : ""}${planChip(r)}${holdChip(r)}${msgChip(r)}${r.driver_change ? `<span class="chip neg">Driver berubah ${esc(r.driver_change)}</span>` : ""}</div>
       ${r.note ? `<div class="meta">Catatan: ${esc(r.note)}</div>` : ""}
       ${extra}
     </div>`;
@@ -518,8 +589,11 @@
   async function loadRencana() {
     if (!$("rDate").value) $("rDate").value = ls.get("kd.rDate") || "";
     const date = $("rDate").value;
-    Q = await api("/api/kd/queue" + (date ? "?date=" + date : ""));
+    const [q, f] = await Promise.all([api("/api/kd/queue" + (date ? "?date=" + date : "")), api("/api/kd/feed?days=30").catch(() => null)]);
+    Q = q;
     TODAY = Q.today; MODE = Q.mode;
+    // §23.14 C2: the admin's own unseen changes (the manager marks theirs separately).
+    $("rFeed").textContent = f && f.feed.length ? `Perubahan (${f.feed.length})` : "Perubahan";
     if (!$("rDate").value || $("rDate").value < Q.today) $("rDate").value = Q.date < Q.today ? Q.today : Q.date;
     setLists(Q);
     renderRencana();
@@ -570,12 +644,27 @@
   }
   // Kirim ulang (D16) and Batalkan, shared by Rencana and Dashboard.
   function wireRowActs(root, data) {
-    root.querySelectorAll("[data-resend]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("[data-resend]").forEach((b) => b.addEventListener("click", () => {
       const r = data().rows.find((x) => x.do_ref === b.dataset.resend);
-      const reason = prompt(`${r.no_do} perlu dikirim ulang (barang kembali / ditolak)? Tulis alasannya:`);
-      if (!reason) return;
-      try { await post("/api/kd/resend", { doRef: r.do_ref, reason }); toast("Masuk antrean 'Perlu dikirim ulang'. Rencanakan ulang untuk mengabari pelanggan."); open(); }
-      catch (e) { if (!authFail(e)) toast(e.message); }
+      openHold({
+        kind: "resend", title: "Perlu dikirim ulang", go: "Tandai perlu dikirim ulang",
+        what: `${r.no_do} · ${r.customer || "-"}`, tell: "Barang kembali / ditolak. Pelanggan tidak dikabari sekarang; saat direncanakan ulang, pelanggan menerima \"pengiriman ulang … dijadwalkan\".",
+        submit: async (holdCode, reason) => {
+          await post("/api/kd/resend", { doRef: r.do_ref, reason, holdCode });
+          toast("Masuk antrean 'Perlu dikirim ulang'. Rencanakan ulang untuk mengabari pelanggan."); open();
+        },
+      });
+    }));
+    root.querySelectorAll("[data-hold]").forEach((b) => b.addEventListener("click", () => {
+      const r = data().rows.find((x) => x.do_ref === b.dataset.hold);
+      openHold({
+        kind: "hold", title: "Alasan tertunda", what: `${r.no_do} · ${r.customer || "-"}`, code: r.hold_reason, note: r.hold_note,
+        tell: "Untuk internal dan laporan; tidak dikirim ke pelanggan.",
+        submit: async (holdCode, holdNote) => {
+          await post("/api/kd/hold", { doRef: r.do_ref, holdCode, holdNote });
+          toast(holdCode ? "Alasan disimpan." : "Alasan dihapus."); open();
+        },
+      });
     }));
     root.querySelectorAll("[data-batal]").forEach((b) => b.addEventListener("click", async () => {
       const r = data().rows.find((x) => x.do_ref === b.dataset.batal);
@@ -816,10 +905,11 @@
           <div><h3>${esc(truckTitle(t))}</h3><div class="who">${truckWho(t)}</div></div>
           <button class="btn ghost sm" type="button" data-all="${i}">Centang semua</button></div>
         ${t.dos.map((d) => `<label class="tick"><input type="checkbox" data-t="${i}" value="${esc(d.plan_id)}" checked />
-          <div><div class="sj" style="font-weight:800">${esc(d.no_do)}${d.plan_date < G.today ? ` <span class="chip wait">pendingan ${esc(day(d.plan_date))}</span>` : ""}${d.priority ? ` <span class="chip neg">Prioritas</span>` : ""}${d.resend_n ? ` <span class="chip wait">kirim ulang</span>` : ""}</div>
+          <div style="flex:1"><div class="sj" style="font-weight:800">${esc(d.no_do)}${d.plan_date < G.today ? ` <span class="chip wait long">pendingan ${esc(day(d.plan_date))}${d.hold_reason ? ` · ${esc(holdText(d.hold_reason, d.hold_note))}` : ""}</span>` : d.hold_reason ? ` <span class="chip wait long">${esc(holdText(d.hold_reason, d.hold_note))}</span>` : ""}${d.priority ? ` <span class="chip neg">Prioritas</span>` : ""}${d.resend_n ? ` <span class="chip wait">kirim ulang</span>` : ""}</div>
           <div class="cust" style="font-weight:600">${esc(d.customer || "-")}</div>
           ${d.address ? `<div class="muted">${esc(d.address)}</div>` : ""}
-          <div class="muted">${[d.sheets ? `${d.sheets} lembar` : "", d.items ? esc(d.items) : ""].filter(Boolean).join(" · ")}</div></div></label>`).join("")}
+          <div class="muted">${[d.sheets ? `${d.sheets} lembar` : "", d.items ? esc(d.items) : ""].filter(Boolean).join(" · ")}</div>
+          <button class="btn ghost sm" type="button" style="margin-top:6px" data-stay="${esc(d.do_ref)}">Tidak jadi keluar…</button></div></label>`).join("")}
         <div style="margin-top:10px"><button class="btn go big" type="button" data-exit="${i}">Keluar…</button></div>
       </div>`).join("") : `<div class="card"><div class="empty">Tidak ada truk yang menunggu keluar hari ini.</div></div>`;
     html += `<h2>Sudah keluar hari ini <span class="muted">(${outs.length})</span></h2>`;
@@ -854,11 +944,46 @@
       $("eSure").checked = false; $("exitGo").disabled = true; $("exitErr").hidden = true;
       $("exitDlg").showModal();
     }));
+    // §23.14 C3: a DO on today's list that will not leave goes back to the admin's queue.
+    $("gList").querySelectorAll("[data-stay]").forEach((b) => b.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const d = waiting.flatMap((t) => t.dos).find((x) => x.do_ref === b.dataset.stay);
+      gateResend(d, "Tidak jadi keluar", "DO kembali ke antrean admin sebagai \"perlu dikirim ulang\". Pelanggan tidak dikabari.");
+    }));
     $("gList").querySelectorAll("[data-undo]").forEach((b) => b.addEventListener("click", async () => {
       if (!confirm("Batalkan tanda keluar ini? Pelanggan tidak jadi dikabari.")) return;
       try { await post("/api/kd/gate/undo/" + b.dataset.undo, {}); toast("Dibatalkan."); loadGate(); } catch (e) { if (!authFail(e)) toast(e.message); }
     }));
   }
+  function gateResend(d, title, tell) {
+    openHold({
+      kind: "resend", title, go: "Tandai perlu dikirim ulang", what: `${d.no_do} · ${d.customer || "-"}`, tell,
+      submit: async (holdCode, reason) => {
+        await post("/api/kd/resend", { doRef: d.do_ref, reason, holdCode });
+        toast(`${d.no_do} ditandai perlu dikirim ulang atas nama ${G.guard}.`);
+        if ($("retDlg").open) $("retDlg").close();
+        loadGate();
+      },
+    });
+  }
+  // "Barang kembali" (§23.14 C3): a DO that went out in the last 14 days.
+  $("gReturn").addEventListener("click", () => { $("retOut").innerHTML = ""; $("retQ").value = ""; $("retDlg").showModal(); $("retQ").focus(); });
+  $("retForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const q = $("retQ").value.trim();
+    if (q.length < 3) { $("retOut").innerHTML = `<div class="muted">Ketik minimal 3 huruf.</div>`; return; }
+    try {
+      const { rows } = await api("/api/kd/gate/returns?q=" + encodeURIComponent(q));
+      $("retOut").innerHTML = rows.length ? `<div class="card">${rows.map((r, i) => `<div class="do"><div class="main">
+          <div class="sj">${esc(r.no_do)}${r.so_no ? ` <span class="muted">· ${esc(r.so_no)}</span>` : ""}</div>
+          <div class="cust">${esc(r.customer || "-")}</div>
+          <div class="meta">Keluar ${esc(at(r.out_at))}${r.out_by ? ` · security ${esc(r.out_by)}` : ""}${r.driver_name ? ` · ${esc(r.driver_name)}` : ""}${r.vehicle_plate ? ` · ${esc(r.vehicle_plate)}` : ""}</div></div>
+          <button class="btn go sm" type="button" data-ret="${i}">Perlu dikirim ulang…</button></div>`).join("")}</div>`
+        : `<div class="empty">Tidak ada DO keluar 14 hari terakhir yang cocok.</div>`;
+      $("retOut").querySelectorAll("[data-ret]").forEach((b) => b.addEventListener("click", () =>
+        gateResend(rows[Number(b.dataset.ret)], "Barang kembali", "Barang yang sudah keluar kembali ke pabrik. DO masuk antrean admin; pelanggan tidak dikabari sekarang.")));
+    } catch (e) { if (!authFail(e)) $("retOut").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  });
   // A correction (not a plate typed for the first time) needs a reason (the change feed).
   function reasonNeeded() {
     const t = exitTruck?.t;
@@ -916,19 +1041,23 @@
       ${r.status === "resend" ? `<button class="btn go sm" type="button" data-replan="${esc(r.do_ref)}">Rencanakan ulang</button>` : ""}
       ${noDriver(r) ? `<button class="btn go sm" type="button" data-replan="${esc(r.do_ref)}">Tentukan supir</button>` : ""}
       <button class="btn ghost sm" type="button" data-tunda="${esc(r.do_ref)}">Tunda</button>
+      ${overdue(r) ? `<button class="btn ghost sm" type="button" data-hold="${esc(r.do_ref)}">${r.hold_reason ? "Ubah alasan" : "Alasan tertunda"}</button>` : ""}
       ${r.plan_id && r.status === "planned" && r.plan_date !== TODAY ? `<button class="btn ghost sm" type="button" data-now="${esc(r.do_ref)}">Kirim hari ini</button>` : ""}
       <button class="btn ghost sm" type="button" data-prio="${esc(r.do_ref)}" data-on="${r.priority ? "0" : "1"}">${r.priority ? "Hapus prioritas" : "Prioritas"}</button>
       <button class="btn danger sm" type="button" data-batal="${esc(r.do_ref)}">Batalkan</button>
       ${r.plan_id ? `<button class="btn ghost sm" type="button" data-log="${esc(r.do_ref)}">Riwayat</button>` : ""}
     </div>`;
   }
-  const FIELD = { driver: "Supir", plat: "Plat", tanggal: "Tanggal", status: "Status", cara: "Cara", ekspedisi: "Ekspedisi" };
+  const FIELD = { driver: "Supir", plat: "Plat", tanggal: "Tanggal", status: "Status", cara: "Cara", ekspedisi: "Ekspedisi", alasan: "Alasan tertunda" };
+  const SRC = { admin: "Admin", manager: "Manager", gate: "Security", excel: "Upload Excel", system: "Sistem" };
+  const byWho = (f) => `${f.by_name ?? "-"}${f.source && !String(f.by_name || "").includes("(") ? ` <span class="muted">(${esc(SRC[f.source] || f.source)})</span>` : ""}`;
   const at = (ts) => new Date(ts).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   function feedTable(feed, withSeen) {
     if (!feed.length) return `<div class="empty">Tidak ada perubahan.</div>`;
     return `<table><tr><th>Waktu</th><th>DO</th><th>Apa</th><th>Dari → menjadi</th><th>Oleh</th><th>Alasan</th>${withSeen ? "<th></th>" : ""}</tr>${feed.map((f) => `<tr>
       <td>${esc(at(f.at))}</td><td>${esc(f.no_do)}</td><td>${esc(FIELD[f.field] || f.field)}</td>
-      <td>${esc(f.from_v ?? "-")} → <b>${esc(f.to_v ?? "-")}</b></td><td>${esc(f.by_name ?? "-")}</td><td>${esc(f.reason ?? "")}</td>
+      <td>${esc(f.from_v ?? "-")} → <b>${esc(f.to_v ?? "-")}</b></td><td>${byWho({ ...f, by_name: esc(f.by_name ?? "-") })}</td>
+      <td>${esc(f.reason ?? "")}${f.hold_reason && f.field !== "alasan" && !String(f.reason || "").startsWith(HOLD[f.hold_reason]) ? ` <span class="chip wait">${esc(HOLD[f.hold_reason] || f.hold_reason)}</span>` : ""}</td>
       ${withSeen ? `<td>${f.seen_at ? `<span class="muted">dilihat ${esc(f.seen_by || "")}</span>` : `<button class="btn ghost sm" type="button" data-seen="${esc(f.id)}">Tandai sudah dilihat</button>`}</td>` : ""}</tr>`).join("")}</table>`;
   }
   async function seen(body) {
@@ -1065,6 +1194,13 @@
         <div class="card"><b>Kirim ulang per alasan</b>${tl(m.resend.byReason)}<b>per supir</b>${tl(m.resend.byDriver)}<b>per pelanggan</b>${tl(m.resend.byCustomer)}</div>
         <div class="card"><b>Ganti supir/plat per alasan</b>${tl(m.driverChanges.byReason)}<b>per hari</b>${tl(m.driverChanges.perDay.map((x) => ({ k: day(x.day), n: x.n })))}</div>
       </div>
+      <h2>Alasan tertunda <span class="muted">(DO dan hari tertahan; hanya internal)</span></h2>
+      <div class="grid" style="align-items:start">
+        <div class="card scroll"><b>Per kategori per bulan</b>${m.holds && m.holds.byCategory.length ? `<table><tr><th>Bulan</th><th>Alasan</th><th>DO</th><th>Hari</th><th>Rata-rata</th></tr>${m.holds.byCategory.map((h) => `<tr>
+          <td>${esc(h.month)}</td><td>${esc(h.label)}</td><td>${h.dos}</td><td>${h.days}</td><td>${dd(h.avgDays)}</td></tr>`).join("")}</table>` : `<div class="muted">-</div>`}</div>
+        <div class="card scroll"><b>Per pelanggan</b>${m.holds && m.holds.byCustomer.length ? `<table><tr><th>Pelanggan</th><th>Alasan</th><th>DO</th><th>Hari</th></tr>${m.holds.byCustomer.slice(0, 50).map((h) => `<tr>
+          <td>${esc(h.customer)}</td><td>${esc(h.label)}</td><td>${h.dos}</td><td>${h.days}</td></tr>`).join("")}</table>` : `<div class="muted">-</div>`}</div>
+      </div>
       <h2>Trip per supir / vendor</h2>
       <div class="card scroll">${m.trips.length ? `<table><tr><th>Supir / ekspedisi</th><th>Vendor</th><th>Rit</th><th>DO</th><th>Lembar</th><th>m²</th></tr>${m.trips.map((t) => `<tr>
         <td>${esc(t.k)}</td><td>${esc(t.vendor || "")}</td><td>${t.trips}</td><td>${t.dos}</td><td>${t.sheets}</td><td>${Number(t.m2).toLocaleString("id-ID", { maximumFractionDigits: 1 })}</td></tr>`).join("")}</table>` : `<div class="empty">Belum ada trip.</div>`}</div>`;
@@ -1078,6 +1214,7 @@
       $("tundaWhat").textContent = `${r.no_do} · ${r.customer || "-"}${r.plan_date ? ` · rencana ${day(r.plan_date)}` : ""}`;
       $("tDate").min = addDays(TODAY, 1); $("tDate").value = addDays(r.plan_date && r.plan_date >= TODAY ? r.plan_date : TODAY, 1);
       $("tUnknown").checked = false; $("tDate").disabled = false; $("tundaErr").hidden = true;
+      $("tCode").value = r.hold_reason || ""; $("tNote").value = r.hold_note || ""; tNoteReq();
       $("tundaTell").textContent = r.source === "manual" ? "DO manual: tanpa pesan ke pelanggan." : "Pelanggan yang sudah dikabari jadwalnya menerima \"jadwal berubah\".";
       $("tundaDlg").showModal();
     }));
@@ -1096,10 +1233,15 @@
     root.querySelectorAll("[data-log]").forEach((b) => b.addEventListener("click", () => { Q = D || Q; openLog(b.dataset.log); }));
   }
   $("tUnknown").addEventListener("change", () => { $("tDate").disabled = $("tUnknown").checked; });
+  const tNoteReq = () => { $("tNoteReq").textContent = $("tCode").value === "lain" ? "(wajib)" : "(opsional)"; };
+  $("tCode").addEventListener("change", tNoteReq);
   $("tundaForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    const fail = (m) => { $("tundaErr").hidden = false; $("tundaErr").textContent = m; };
+    if (!$("tCode").value) return fail("Pilih alasan tertunda.");
+    if ($("tCode").value === "lain" && !$("tNote").value.trim()) return fail("Alasan \"lainnya\": tulis keterangannya.");
     try {
-      const r = await post("/api/kd/tunda", { doRef: tundaRef, date: $("tUnknown").checked ? null : $("tDate").value });
+      const r = await post("/api/kd/tunda", { doRef: tundaRef, date: $("tUnknown").checked ? null : $("tDate").value, holdCode: $("tCode").value, holdNote: $("tNote").value.trim() });
       $("tundaDlg").close(); toast(r.told ? "Ditunda; pelanggan dikabari jadwal barunya." : "Ditunda."); open();
     } catch (e) { if (!authFail(e)) { $("tundaErr").hidden = false; $("tundaErr").textContent = e.message; } }
   });
@@ -1193,7 +1335,8 @@
         <div class="cust">${esc(r.customer || "-")}</div>
         <div class="meta">${[r.sj_date ? `DO ${esc(day(r.sj_date))}` : "", r.driver_name ? `Supir ${esc(r.driver_name)}` : "", r.vehicle_plate ? esc(r.vehicle_plate) : "",
           `<b>${esc(STATUS_TXT[r.status] || r.status)}</b>`, r.plan_date && r.status === "planned" ? `rencana ${esc(day(r.plan_date))}` : "",
-          r.out_at ? `Keluar gerbang ${esc(at(r.out_at))}${r.out_by ? ` · security ${esc(r.out_by)}` : ""}` : ""].filter(Boolean).join(" · ")}</div></div></div>`).join("")
+          r.out_at ? `Keluar gerbang ${esc(at(r.out_at))}${r.out_by ? ` · security ${esc(r.out_by)}` : ""}` : ""].filter(Boolean).join(" · ")}</div>
+        ${r.hold_reason ? `<div style="margin-top:4px">${holdChip(r)}</div>` : ""}</div></div>`).join("")
         : `<div class="empty">Tidak ditemukan.</div>`}</div>`;
     } catch (e) { if (!authFail(e)) toast(e.message); }
   });
