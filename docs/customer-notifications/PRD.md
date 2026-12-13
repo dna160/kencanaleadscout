@@ -1102,7 +1102,7 @@ The owner's call is **satu pintu**: Kontrol DO is rebuilt inside LeadScout with 
 
 **Sales, "DO Harian".** Today's queue: DO, SO, driver, driver phone, "Driver berubah (A → B)", a Confirm mark once out, sheets and m². Search by DO/SO.
 
-**Not inspected** (each would change live data or download a file): what Kirim ulang, Batalkan, Hapus, SPB dikirim pabrik, Tandai sudah dilihat and the accounting tick do on their own; the contents of the three exports; where "Prioritas Manager" is set (it is not in the revision form). WP-9a covers these with the warehouse admin.
+**Actions:** read from the app's code on 13 Dec; see §23.14. Only the three exports' contents remain unchecked (WP-9a).
 
 **What the data shows.**
 - The customer column is empty on almost every DO; the Excel carries no customer.
@@ -1245,6 +1245,9 @@ Each one needs data from both sides (Selaras and the factory flow), which is why
 ### 23.11 Open items
 
 - Which DO series are in Selaras (TO, SH, GB in 1082; TS in 1328/1334) and which are truly manual (A- series). To be checked in WP-9a.
+  - **Transfers:** Kontrol DO types stock transfers as ordinary DOs ("1170-TS RIT2", "TS-1083"). LeadScout reads only 1082/1205, so until 1328/1334 are mapped, transfers do not appear on Rencana Kirim or Gerbang and the guard cannot tick them.
+  - Needed from WP-9a: which 1328/1334 field matches the number the factory writes, and whether a transfer gets an SPB.
+  - Transfers send no customer message.
 - Finance module scope (D18): vendor list for hired trucks and the monthly invoice format.
 - Coordination group members (about six; PPIC and Pak Aris named) and the HO person who holds Tunda.
 - Who issues guard PINs (Pak Amin).
@@ -1263,6 +1266,7 @@ Each one needs data from both sides (Selaras and the factory flow), which is why
 | 9f | Sales and Accounting (SPB) pages |
 | 9g | Kabar Pesanan: MV3 on `do.planned`, new wording, ekspedisi variant, status templates, 13:00 to the group, order changes to sales only |
 | 9h | Metrics (§23.8a) on the Dashboard; test cases (§23.9); parallel run; history import; switch; retire Lovable |
+| 9i | §23.14 changes: C1 pending reason, C2 seen per role, C3 Kirim ulang from the gate (Barang kembali); not blocking the cut-over |
 
 ### 23.13 Build status (2026-12-13)
 
@@ -1323,19 +1327,80 @@ SO-to-door is not yet split by customer segment: the mirror has no segment field
 - **One row per DO.** `kd_plan` keeps one current row per DO. The date history is in `kd_plan_log`, which also feeds "Driver berubah", the change feed (with `reason`, `seen_at`) and the on-time metric.
 - **Statuses.** `kd_plan.status` adds `resend` (Perlu dikirim ulang) and `unplanned` (a DO that only carries the Prioritas Manager flag). "Tanpa supir" is a planned delivery with neither driver nor truck.
 - **`biaya`.** The column stays, for the one-off history import; nothing writes it any more (D18).
-- **Prioritas Manager** is set by the manager on the Dashboard. Where Kontrol DO sets it is unknown (§23.3 "Not inspected").
+- **Prioritas Manager** is set by the manager on the Dashboard, as in Kontrol DO (§23.14).
 - **Gate exits without a message.** "Diambil" exits and manual DOs send no customer message. Both still create an SPB row and a trip.
 - **Ekspedisi name.** The "Ekspedisi" prefix is dropped from the name in messages.
 - **Transit line.** The outside-Jabodetabek line is added only when the address names a place outside Jabodetabek and nothing inside it.
 - **Status answers.** They use the §23.6.8 template. They follow the existing once-per-24-hours rule for automated notices; the rep still gets every message.
-- **Kontrol DO's "Hapus".** It is not rebuilt: Batalkan keeps the record (§23.3 "Not inspected" covers what Hapus does).
+- **Kontrol DO's "Hapus".** It is not rebuilt. In Kontrol DO it deletes the DO permanently with no confirmation (§23.14); Batalkan keeps the record.
 
 **Still open (owner).** All of §23.11, plus:
-- the **9a** walk-through with the warehouse admin: what Kirim ulang, Hapus, SPB dikirim pabrik and Tandai sudah dilihat do on their own, and the export contents;
+- the **9a** walk-through with the warehouse admin: the three exports' contents and the transfer mapping (the buttons are answered in §23.14);
 - Kontrol DO's history export, for the one-off import;
 - the cleaned driver list (D19);
 - picking the coordination group (Konfigurasi → "Muat grup"; the notification number must be a member);
 - setting the four page PINs and the guards' PINs.
+
+### 23.14 Kontrol DO's buttons, read from its code (13 Dec 2026), and three changes
+
+**How this was checked.** The app's own scripts were read in the browser. No button was pressed and no data changed. This closes §23.3's "Not inspected" list, except the contents of the three exports, which stay with WP-9a.
+
+**What each action does in Kontrol DO.**
+
+| Action | Where | What it does | LeadScout today |
+|---|---|---|---|
+| Kirim ulang | Admin DO list, "DO perlu atensi", **and Security** | Asks "Alasan DO … perlu dikirim ulang?" (required), then flags the DO with that reason; the status is unchanged. Pressing it again ("Batal kirim ulang") clears the flag. The source is recorded (admin or security). | Admin and manager only. The gate cannot mark it (change C3). |
+| Batalkan | Admin DO list, DO gantung | Asks "Batalkan DO …? DO akan masuk daftar 'DO batal hari ini'", then cancels. "Aktifkan lagi" puts it back to Belum keluar. | Batalkan; planning the DO again reactivates it. Same effect. |
+| Hapus (DO) | Admin DO list | Deletes the DO permanently, **with no confirmation**. | Not rebuilt (deliberate). |
+| Hapus (supir) | Admin driver list | Deletes the driver with no confirmation. | Drivers are deactivated, not deleted. |
+| SPB dikirim pabrik | Admin, "SPB belum diterima accounting" | One click marks the paper SPB handed over, always recorded as "Admin". It can be undone. | Built, records the person's name. |
+| Accounting tick | Accounting | Marks the SPB received, with the receiver name typed once at the top. It can be undone. | Built. |
+| Tandai prioritas | **Manager dashboard**: a flag icon on rows in DO hari ini, Dalam Antrian and DO Pendingan | Sets or clears `is_priority`. Admin then shows "N DO prioritas dari manager… dahulukan pengirimannya". | Built on the Dashboard. Same. |
+| Tandai sudah dilihat | Change feed on Manager and Admin | Marks the feed seen **separately for the manager and the admin**. | One shared mark (change C2). |
+
+**Data facts from the code.**
+- Statuses are pending (Belum keluar), keluar (dicek Security), terkirim and batal. "Perlu dikirim ulang" is a flag, not a status.
+- A DO can carry a **pending reason** from a fixed list (change C1). These come from the Excel "Keterangan" column.
+- Change-feed events: supir berubah, supir dilepas, pengiriman dipending, pending dilepas, DO dibatalkan, DO diaktifkan kembali. Sources: Admin, Security, Upload Excel, Sistem.
+- Each gate check records the driver who carried the DO and "supir sesuai / tidak sesuai". LeadScout covers this: a changed driver or plate needs a reason.
+
+**Change C1 — Pending reason (alasan tertunda).**
+- Categories, as Kontrol DO uses them:
+  - `rework`: proses rework
+  - `produksi`: tunggu hasil produksi
+  - `stok`: barang belum siap / stok kurang
+  - `kendaraan`: kendala kendaraan / supir
+  - `customer`: permintaan customer
+  - `lain`: kendala lainnya, with a required note
+- **Required** on Tunda and on Perlu dikirim ulang. **Optional** on any DO still in the queue past its planned date, set from the Dashboard queue.
+- **Storage:** `kd_plan.hold_reason`, plus the code on the matching `kd_plan_log` row.
+- **Shown on:**
+  - the Dashboard queues;
+  - the Gerbang "pendingan {tanggal}" line;
+  - Cek status DO;
+  - the Daftar DO export.
+- **Internal only:** never in a customer message.
+- **Metric (§23.8a):** DOs and days held per category per month, and per customer. This measures the "DO issued before the goods are ready" problem from the 10 Dec PPIC meeting.
+- **Excel fallback and history import:** take Kontrol DO's category codes as they are. Free-text Keterangan is mapped by keyword (rework, produksi, stok/belum siap, kendaraan/supir, customer/permintaan), and anything else goes to `lain` with the text as the note.
+
+**Change C2 — "Seen" per role.**
+- The change feed keeps a separate seen mark for the admin and for the manager (`seen_admin_at`/`by`, `seen_manager_at`/`by` on `kd_plan_log`, replacing `seen_at`/`seen_by`).
+- Each view counts and hides only its own unseen rows. Marking in one view does not clear the other.
+
+**Change C3 — Kirim ulang from the gate.**
+- Gerbang gets **Barang kembali**: the guard finds a DO that went out in the last 14 days, by DO, SO or plate.
+- The guard marks it Perlu dikirim ulang with a required reason and category (C1). It is recorded under the guard's name, with source `gate`.
+- The guard can also mark a DO on today's list that will not leave.
+- No customer message at the mark, the same as the admin's mark. D16 applies when it is planned again.
+- `/api/kd/resend` accepts the gate role with the guard's PIN identity.
+
+**Tests to add (§23.9).**
+1. Tunda without a category is refused; with `lain` it needs a note.
+2. An admin mark-seen leaves the manager's unseen count unchanged.
+3. A guard marks a DO that went out yesterday as Barang kembali. Result: status resend, source gate, guard's name in the change feed, and no message sent. Planning it again sends the "Pengiriman ulang" MV3.
+4. The Excel fallback maps "Pending karena proses rework" to `rework`.
+
+**Work package 9i:** C1–C3 and their tests. It does not block the cut-over.
 
 ---
 
@@ -1428,3 +1493,4 @@ Moved to §19.1–19.3, so there is one table to keep current.
 | 2026-12-13 | D15: XTable is the source of the DO list; no daily Excel upload; Excel only as an emergency fallback and for history import (§23.8) | Owner |
 | 2026-12-13 | D16: re-sent goods get a fresh "Pengiriman dijadwalkan" marked pengiriman ulang; D17: guard types the plate for app couriers; D18: hired-truck costs leave planning and go to a later Finance module matched against recorded trips; D19: warehouse admin cleans the driver list (§23.2) | Owner |
 | 2026-12-13 | Revised §23 built: statuses incl. Perlu dikirim ulang and Prioritas Manager, driver types, no cost in planning, gate reasons and Centang semua, trips, SPB dikirim pabrik, change feed, Cek status, metrics, exports, Excel fallback logged (§23.13) | Build |
+| 2026-12-13 | Kontrol DO's buttons read from its code (§23.14). Changes C1 (pending reason, six categories), C2 (seen per role) and C3 (Kirim ulang from the gate) added as WP-9i | PM |
