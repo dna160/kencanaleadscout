@@ -71,6 +71,11 @@ describe("allowlist", () => {
     expect(isAllowedEstimatorPath("GET", "projects/1/export.xlsx")).toBe(true);
     expect(isAllowedEstimatorPath("PATCH", "lines/7")).toBe(true);
     expect(isAllowedEstimatorPath("POST", "flags/3/resolve")).toBe(true);
+    expect(isAllowedEstimatorPath("POST", "projects/2/uploads")).toBe(true);
+    expect(isAllowedEstimatorPath("POST", "projects/2/uploads/complete")).toBe(true);
+    expect(isAllowedEstimatorPath("GET", "projects/2/uploads")).toBe(false);
+    expect(isAllowedEstimatorPath("POST", "projects/2/uploads/other")).toBe(false);
+    expect(isAllowedEstimatorPath("POST", "projects/x/uploads")).toBe(false);
     expect(isAllowedEstimatorPath("POST", "catalogue/import")).toBe(false);
     expect(isAllowedEstimatorPath("GET", "projects/1/../../docs")).toBe(false);
     expect(isAllowedEstimatorPath("DELETE", "projects/1")).toBe(false);
@@ -122,6 +127,36 @@ describe("forwarding", () => {
     expect(r.statusCode).toBe(201);
     expect(calls[0].headers["Content-Type"]).toBe(`multipart/form-data; boundary=${boundary}`);
     expect(calls[0].body).toBe(payload);
+  });
+
+  it("forwards the direct-upload start and complete calls as JSON", async () => {
+    respond = () =>
+      Response.json(
+        { key: "projects/2/incoming/abc.pdf", upload_url: "https://bucket.example/signed", method: "PUT",
+          headers: { "Content-Type": "application/pdf" }, expires_in: 3600 },
+        { status: 201 },
+      );
+    const start = await app.inject({
+      method: "POST",
+      url: "/api/estimator/projects/2/uploads",
+      payload: { filename: "icar.pdf", size: 31_700_000 },
+    });
+    expect(start.statusCode).toBe(201);
+    expect(start.json().upload_url).toBe("https://bucket.example/signed");
+    expect(calls[0].url).toBe("http://estimator.test:8000/projects/2/uploads");
+    expect(JSON.parse(calls[0].body)).toEqual({ filename: "icar.pdf", size: 31_700_000 });
+
+    respond = () =>
+      Response.json({ added: [], skipped: [{ filename: "icar.pdf", reason: "already uploaded as icar.pdf" }] }, { status: 201 });
+    const done = await app.inject({
+      method: "POST",
+      url: "/api/estimator/projects/2/uploads/complete",
+      payload: { key: "projects/2/incoming/abc.pdf", filename: "icar.pdf" },
+    });
+    expect(done.statusCode).toBe(201);
+    expect(done.json().skipped).toHaveLength(1);
+    expect(calls[1].url).toBe("http://estimator.test:8000/projects/2/uploads/complete");
+    expect(calls[1].headers["X-API-Key"]).toBe("sekret-key");
   });
 
   it("passes the export download headers back", async () => {
