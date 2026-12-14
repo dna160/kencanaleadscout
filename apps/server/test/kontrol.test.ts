@@ -202,7 +202,7 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
       update notify_settings set live_mode = null, kill_switch = false, milestones_enabled = '{}'::jsonb,
              dispatch_remind_hour = 13, dispatch_remind_numbers = '{}', dispatch_reminded_on = null,
              depart_morning_notice = false, sales_admin_number = null, warehouse_number = null,
-             schedule_source = 'do_created', coord_group_jid = null, coord_group_name = null
+             schedule_source = 'do_created', coord_group_jid = null, coord_group_name = null, kd_queue_since = null
        where id = 1`;
   }
 
@@ -757,6 +757,27 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     expect((await plan.queue(db, today())).find((r) => r.do_ref === t.doId)).toMatchObject({ status: "resend", resend_n: 0 });
     expect((await gate.gateList(db, today())).flatMap((x) => x.dos).some((d) => d.do_ref === t.doId)).toBe(false);
     await app.close();
+  });
+
+  it("queue start date: old untouched DOs (the old Kontrol DO's) leave the queue; touched or newly created ones stay", async () => {
+    const old = await seed("q1", plus(-3));
+    await db`update erp_do_header set do_created_at = now() - interval '5 days' where id = ${old.doId}`;
+    const late = await seed("q2", plus(-3)); // dated earlier but created today: a new DO
+    const planned = await seed("q3", plus(-3));
+    await db`update erp_do_header set do_created_at = now() - interval '5 days' where id = ${planned.doId}`;
+    await plan.setPriority(db, { doRef: planned.doId, on: true, by: BY });
+    const refs = async () => (await plan.queue(db, today())).map((r) => r.do_ref);
+    expect(await refs()).toEqual(expect.arrayContaining([old.doId, late.doId, planned.doId]));
+    await plan.setQueueSince(db, today());
+    const q = await refs();
+    expect(q).not.toContain(old.doId);
+    expect(q).toEqual(expect.arrayContaining([late.doId, planned.doId]));
+    expect(await plan.hiddenByQueueSince(db, today())).toMatchObject({ since: today() });
+    expect((await plan.hiddenByQueueSince(db, today())).n).toBeGreaterThanOrEqual(1);
+    expect((await plan.findDo(db, old.sjNo, today())).map((r) => r.do_ref)).toContain(old.doId);
+    await expect(plan.setQueueSince(db, "14-12-2026")).rejects.toThrow(/YYYY-MM-DD/);
+    await plan.setQueueSince(db, null);
+    expect(await refs()).toContain(old.doId);
   });
 
   it("C1 · Excel fallback maps 'Pending karena proses rework' to rework", async () => {

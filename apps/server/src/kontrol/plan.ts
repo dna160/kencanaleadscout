@@ -184,6 +184,38 @@ export interface QueueRow {
 }
 
 /**
+ * The queue's start date: unplanned Selaras DOs dated (and created) before it
+ * were handled in the old Kontrol DO and stay out of the queue. Null = no cut.
+ */
+export async function queueSince(db: AnySql): Promise<string | null> {
+  const [s] = await db<{ v: string | null }[]>`select to_jsonb(s) ->> 'kd_queue_since' as v from notify_settings s where id = 1`;
+  return s?.v && ISO.test(s.v) ? s.v : null;
+}
+
+export async function setQueueSince(db: AnySql, date: string | null): Promise<void> {
+  if (date !== null && !ISO.test(date)) throw new DispatchError("Tanggal harus berformat YYYY-MM-DD.");
+  await db`update notify_settings set kd_queue_since = ${date}::date where id = 1`;
+}
+
+/**
+ * How many live Selaras DOs in the queue's window the start date hides
+ * (never planned, never out in LeadScout), for the Dashboard's note.
+ */
+export async function hiddenByQueueSince(db: AnySql, date: string): Promise<{ since: string | null; n: number }> {
+  const since = await queueSince(db);
+  if (!since) return { since, n: 0 };
+  const [r] = await db<{ n: number }[]>`
+    select count(*)::int as n from erp_do_header d
+     where d.deleted_at is null and lower(coalesce(d.cancel_order, '')) <> 'yes'
+       and d.sj_date between ${addDaysIso(date, -QUEUE_LOOKBACK_DAYS)}::date and ${addDaysIso(date, QUEUE_AHEAD_DAYS)}::date
+       and d.sj_date < ${since}::date
+       and (coalesce(d.do_created_at, d.erp_created_at) at time zone 'UTC')::date < ${since}::date
+       and not exists (select 1 from kd_plan p where p.do_ref = d.id)
+       and not exists (select 1 from notify_departures x where x.do_id = d.id and x.undone_at is null)`;
+  return { since, n: r?.n ?? 0 };
+}
+
+/**
  * Every DO relevant to `date`: live DOs not out yet (due up to QUEUE_AHEAD_DAYS
  * after `date`, back to QUEUE_LOOKBACK_DAYS before), plus anything planned
  * for or let out on `date`.
@@ -191,6 +223,7 @@ export interface QueueRow {
 export async function queue(db: AnySql, date: string): Promise<QueueRow[]> {
   const from = addDaysIso(date, -QUEUE_LOOKBACK_DAYS);
   const to = addDaysIso(date, QUEUE_AHEAD_DAYS);
+  const since = await queueSince(db);
   return db<QueueRow[]>`
     with sel as (
       select d.id as do_ref, 'selaras'::text as source, coalesce(d.no_sj, d.id) as no_do, d.so_no,
@@ -200,6 +233,11 @@ export async function queue(db: AnySql, date: string): Promise<QueueRow[]> {
        where d.deleted_at is null and lower(coalesce(d.cancel_order, '')) <> 'yes'
          and (d.sj_date between ${from}::date and ${to}::date
               or exists (select 1 from kd_plan p where p.do_ref = d.id and p.status <> 'cancelled'))
+         -- Before the queue's start date and never touched here: handled in the old Kontrol DO.
+         and (${since}::date is null or d.sj_date >= ${since}::date
+              or (coalesce(d.do_created_at, d.erp_created_at) at time zone 'UTC')::date >= ${since}::date
+              or exists (select 1 from kd_plan p where p.do_ref = d.id)
+              or exists (select 1 from notify_departures x where x.do_id = d.id and x.undone_at is null))
     ), man as (
       select 'm:' || m.id as do_ref, 'manual'::text as source, m.no_do, m.so_no,
              (m.created_at at time zone 'Asia/Jakarta')::date as sj_date, null::text as cara_kirim,

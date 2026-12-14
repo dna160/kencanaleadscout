@@ -46,7 +46,11 @@
   .bar .grow{flex:1 1 200px}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
   .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:12px}
-  .kpi > div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .kpi > div,.kpi > button{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .kpi > button{font:inherit;color:inherit;text-align:left;cursor:pointer;min-height:44px}
+  .kpi > button:hover{border-color:#94a3b8}
+  .kpi > button.on{border-color:var(--focus);box-shadow:0 0 0 2px var(--focus) inset}
+  #dBody{scroll-margin-top:130px}
   .kpi .k{font-size:12px;color:var(--muted)}
   .kpi .v{font-size:26px;font-weight:800;margin-top:2px}
   .do{display:flex;gap:10px;align-items:flex-start;padding:12px 2px;border-top:1px solid var(--line)}
@@ -618,6 +622,7 @@
     const out = rows.filter((r) => r.status === "out");
     $("rNote").hidden = false;
     $("rNote").innerHTML = `${todo.length} DO belum direncanakan · ${resend.length} perlu dikirim ulang · ${onDate.filter(noDriver).length} tanpa supir · ${onDate.length} direncanakan ${esc(day(date))}. ` +
+      (Q.hidden && Q.hidden.n ? `${Q.hidden.n} DO lama (sebelum ${esc(day(Q.hidden.since))}) tidak ditampilkan: ditangani di Kontrol DO lama. ` : "") +
       (MODE === "on" ? "Mode LIVE: pelanggan DO Selaras dikabari saat DO direncanakan (bila 'Dijadwalkan' sudah dari Kontrol DO)."
         : MODE === "shadow" ? "Mode SHADOW: contoh pesan hanya ke sales." : "Pesan WhatsApp mati.");
     const sec = (title, list, selectable) => !list.length ? "" : `<h2>${title} <span class="muted">(${list.length})</span></h2>
@@ -1023,6 +1028,7 @@
   let D = null;
   let X = null; // /api/kd/dash extras
   let dTab = "queue";
+  let kSel = null;
   async function loadDash() {
     const date = $("dDate").value;
     [D, X] = await Promise.all([api("/api/kd/queue" + (date ? "?date=" + date : "")), api("/api/kd/dash" + (date ? "?date=" + date : ""))]);
@@ -1077,24 +1083,53 @@
     const pending = rows.filter((r) => r.status === "planned" && r.plan_date && r.plan_date < date).sort((a, b) => prio(a, b) || (a.plan_date < b.plan_date ? -1 : 1));
     const manual = rows.filter((r) => r.source === "manual" && r.status !== "cancelled");
     const sc = X.spb.counts;
-    $("dKpi").innerHTML = `
-      <div><div class="k">DO hari ini (${esc(day(date))})</div><div class="v">${planned.length}</div></div>
-      <div><div class="k">Sudah keluar</div><div class="v">${out.length}</div></div>
-      <div><div class="k">Belum keluar</div><div class="v">${planned.length - out.length}</div></div>
-      <div><div class="k">Perlu dikirim ulang</div><div class="v">${resend.length}</div></div>
-      <div><div class="k">Dalam antrian (belum direncanakan)</div><div class="v">${queue.length}</div></div>
-      <div><div class="k">Ditunda</div><div class="v">${delayed.length}</div></div>
-      <div><div class="k">Belum ada supir</div><div class="v">${gantung.length}</div></div>
-      <div><div class="k">SPB belum diterima</div><div class="v">${sc.out}</div><div class="muted">${sc.notSent} belum dikirim pabrik · ${sc.sent} di jalan</div></div>`;
+    // Each counter opens its list (tap again, or "Kembali", to go back).
+    const KPI = {
+      today: { t: `DO hari ini (${day(date)})`, l: planned },
+      out: { t: "Sudah keluar", l: out },
+      notout: { t: "Belum keluar", l: planned.filter((r) => r.status !== "out") },
+      resend: { t: "Perlu dikirim ulang", l: resend },
+      queue: { t: "Dalam antrian (belum direncanakan)", l: queue },
+      delayed: { t: "Ditunda", l: delayed },
+      gantung: { t: "Belum ada supir", l: gantung },
+      spb: { t: "SPB belum diterima", n: sc.out, sub: `${sc.notSent} belum dikirim pabrik · ${sc.sent} di jalan` },
+    };
+    if (kSel && !KPI[kSel]) kSel = null;
+    $("dKpi").innerHTML = Object.entries(KPI).map(([k, c]) => `<button type="button" data-k="${k}" class="${kSel === k ? "on" : ""}" aria-pressed="${kSel === k}">
+      <div class="k">${esc(c.t)}</div><div class="v">${c.l ? c.l.length : c.n}</div>${c.sub ? `<div class="muted">${esc(c.sub)}</div>` : ""}</button>`).join("");
+    $("dKpi").querySelectorAll("[data-k]").forEach((b) => b.addEventListener("click", () => {
+      kSel = kSel === b.dataset.k ? null : b.dataset.k;
+      renderDash();
+      if (kSel) $("dBody").scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
     const notes = [];
     if (X.imports.length) notes.push(`<b>Impor Excel darurat dipakai ${X.imports.length}× dalam 30 hari</b> (terakhir ${esc(at(X.imports[0].at))} oleh ${esc(X.imports[0].by_name || "-")}, ${X.imports[0].rows_ok}/${X.imports[0].rows_read} baris). Seharusnya rencana dibuat dari Selaras.`);
+    if (D.hidden && D.hidden.n) notes.push(`${D.hidden.n} DO Selaras dari sebelum ${esc(day(D.hidden.since))} tidak masuk antrean: belum pernah direncanakan atau keluar di LeadScout, jadi dianggap sudah ditangani di Kontrol DO lama. Tetap bisa dicari di Cek status. <a href="#dashboard" data-since="1">Ubah tanggal mulai</a>`);
     if (X.feed.length) notes.push(`${X.feed.length} perubahan pengiriman belum dilihat. <a href="#dashboard" data-gofeed="1">Lihat</a>`);
     $("dNote").innerHTML = notes.map((n) => `<div class="note">${n}</div>`).join("");
     const goFeed = $("dNote").querySelector("[data-gofeed]");
     if (goFeed) goFeed.addEventListener("click", (ev) => { ev.preventDefault(); $("dTab").querySelector('[data-t="feed"]').click(); });
+    const since = $("dNote").querySelector("[data-since]");
+    if (since) since.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      const v = prompt("Antrean mulai dari tanggal (YYYY-MM-DD). DO Selaras sebelum tanggal ini yang belum pernah direncanakan atau keluar di LeadScout tidak ditampilkan. Kosongkan untuk menampilkan semua.", D.hidden.since || "");
+      if (v === null) return;
+      try { await post("/api/kd/queue-since", { date: v.trim() || null }); toast(v.trim() ? `Antrean mulai ${v.trim()}.` : "Semua DO ditampilkan."); open(); }
+      catch (e) { if (!authFail(e)) toast(e.message); }
+    });
     const list = (title, l, acts, sub = "") => !l.length ? "" : `<h2>${title} <span class="muted">(${l.length})</span></h2>${sub}<div class="card">${l.map((r) => `<div class="do">${doBlock(r, acts ? hoActs(r) : "")}</div>`).join("")}</div>`;
     let html = "";
-    if (dTab === "queue") {
+    if (kSel) {
+      const c = KPI[kSel];
+      const back = `<div class="bar"><button class="btn ghost sm" type="button" id="kBack">← Kembali</button></div>`;
+      html = back + (kSel === "spb"
+        ? `<h2>${esc(c.t)} <span class="muted">(${X.spb.outstanding.length})</span></h2>` + (X.spb.outstanding.length
+          ? `<div class="card scroll"><table><tr><th>DO</th><th>Pelanggan</th><th>Keluar</th><th>Umur</th><th>Status</th></tr>${X.spb.outstanding.map((r) => `<tr>
+            <td>${esc(r.no_do)}</td><td>${esc(r.customer || "-")}</td><td>${esc(at(r.expected_since))}</td>
+            <td class="${r.days_out > 2 ? "late" : ""}">${r.days_out} hari</td><td>${r.sent_from_factory_at ? `Sudah dikirim pabrik ${esc(at(r.sent_from_factory_at))}` : "Belum dikirim pabrik"}</td></tr>`).join("")}</table></div>`
+          : `<div class="card"><div class="empty">Semua SPB sudah diterima.</div></div>`)
+        : list(esc(c.t), c.l, true) || `<h2>${esc(c.t)}</h2><div class="card"><div class="empty">Tidak ada DO.</div></div>`);
+    } else if (dTab === "queue") {
       html = list("Perlu dikirim ulang", resend, true) +
         list("Dalam antrian — wajib ditindaklanjuti hari ini (terlama dulu)", queue, true) +
         list("DO pendingan (rencana hari sebelumnya, belum keluar)", pending, true) +
@@ -1149,6 +1184,8 @@
         <p class="muted">Setiap satpam memakai PIN sendiri di halaman Gerbang; PIN menandai siapa yang menekan Keluar.</p></div>`;
     }
     $("dBody").innerHTML = html;
+    const kb = $("kBack");
+    if (kb) kb.addEventListener("click", () => { kSel = null; renderDash(); });
     wireHo($("dBody"));
     wireRowActs($("dBody"), () => D);
     $("dBody").querySelectorAll("[data-seen]").forEach((b) => b.addEventListener("click", () => seen({ ids: [b.dataset.seen] })));
@@ -1248,7 +1285,7 @@
   $("dDate").addEventListener("change", () => loadDash().catch((e) => authFail(e) || toast(e.message)));
   $("dReload").addEventListener("click", () => open());
   $("dTab").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
-    dTab = b.dataset.t; $("dTab").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    dTab = b.dataset.t; kSel = null; $("dTab").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
     loadDash().catch((e) => authFail(e) || toast(e.message));
   }));
 

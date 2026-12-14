@@ -26,7 +26,7 @@ import {
 import { applyImport, importLog, previewImport } from "../kontrol/importExcel.js";
 import {
   addManualDo, cancelPlan, changeFeed, DRIVER_KINDS, drivers, ensureDriver, findDo, HOLD_REASONS, markResend, markSeen, MODES, planLog, queue,
-  savePlan, setHold, setPriority, tunda, vehicles, type ChangeSource, type DriverKind, type FeedRole, type PlanMode,
+  hiddenByQueueSince, savePlan, setHold, setPriority, setQueueSince, tunda, vehicles, type ChangeSource, type DriverKind, type FeedRole, type PlanMode,
 } from "../kontrol/plan.js";
 import { exportXlsx, metrics, type ExportKind } from "../kontrol/reports.js";
 import { addDaysIso } from "../notify/messages.js";
@@ -154,8 +154,24 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     const today = wibDate(new Date());
     const q = str((req.query as { date?: unknown }).date);
     const date = q && ISO.test(q) ? q : today;
-    const [rows, d, v] = await Promise.all([queue(db, date), drivers(db), vehicles(db)]);
-    return { date, today, mode: config.notify.live, rows, drivers: d, vehicles: v };
+    const [rows, d, v, hidden] = await Promise.all([queue(db, date), drivers(db), vehicles(db), hiddenByQueueSince(db, date)]);
+    return { date, today, mode: config.notify.live, rows, drivers: d, vehicles: v, hidden };
+  });
+
+  /** The queue's start date (manager): older untouched DOs belong to the old Kontrol DO. */
+  app.post("/api/kd/queue-since", async (req, reply) => {
+    const db = db0();
+    if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
+    if (!(await role(db, req, reply, ["manager"]))) return;
+    const by = needActor(req, reply);
+    if (!by) return;
+    const v = (req.body as Record<string, unknown> | null)?.["date"];
+    const date = v == null || v === "" ? null : str(v);
+    await run(reply, () => setQueueSince(db, date));
+    if (!reply.sent) {
+      req.log.info({ by, date }, "kontrol: queue start date changed");
+      return { ok: true, since: date };
+    }
   });
 
   app.get("/api/kd/log", async (req, reply) => {

@@ -203,4 +203,16 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
         alter table kd_plan_log drop column if exists seen_by;
       end if;
     end $$`);
+  // Queue start (14 Dec 2026): Selaras DOs dated before LeadScout's Kontrol DO went
+  // into use, and never planned or ticked out here, were handled in the old Kontrol
+  // DO; they stay out of the queue (Cek status still finds them). Set once, when the
+  // column is added; the manager can move it on the Dashboard.
+  await db.unsafe(`
+    do $$ begin
+      if not exists (select 1 from information_schema.columns
+                      where table_schema = current_schema() and table_name = 'notify_settings' and column_name = 'kd_queue_since') then
+        alter table notify_settings add column kd_queue_since date;
+        update notify_settings set kd_queue_since = date '2026-12-14' where id = 1;
+      end if;
+    end $$`);
 }
