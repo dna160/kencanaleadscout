@@ -62,6 +62,10 @@
   .flag .kind{font-weight:700}
   .flag .res{display:flex;gap:6px;margin-top:6px}
   .flag .res input{flex:1;min-height:32px;padding:4px 8px;font-size:12px;border-radius:8px}
+  .upstatus{flex-basis:100%;font-size:13px;color:var(--ink-2);font-weight:600;min-height:0}
+  .upstatus:empty{display:none}
+  .progress{font-size:12px;color:var(--warn-ink);font-weight:600;margin-top:4px;max-width:420px}
+  .pageview{width:100%;border:1px solid var(--line);border-radius:8px;margin-top:8px;background:#fff;display:block}
   .crop{width:100%;border:1px solid var(--line);border-radius:8px;margin:6px 0 2px;background:#fff;display:block;min-height:60px}
   .cropcap{font-size:11px;color:var(--muted);margin-bottom:8px}
   .detail h3{margin:0 0 4px;font-size:16px}
@@ -104,6 +108,7 @@
       <input type="file" id="files" accept="application/pdf" multiple />
     </label>
     <button class="btn" id="upload">Upload &amp; jalankan</button>
+    <div class="upstatus" id="upStatus" aria-live="polite"></div>
   </div></div>
 
   <div id="err"></div>
@@ -221,10 +226,21 @@
     return "";
   }
 
+  var STAGES = { starting: "memulai", "reading pages": "membaca halaman", "matching and pricing": "mencocokkan & menghitung harga" };
+  /** Live run progress, e.g. "membaca halaman 18 dari 49 · 23 panggilan model · $0.031". */
+  function progressHtml(pr) {
+    if (!pr) return "";
+    var stage = STAGES[pr.stage] || pr.stage || "memproses";
+    var parts = [pr.stage === "reading pages" && pr.pages ? stage + " " + pr.page + " dari " + pr.pages : stage];
+    if (pr.model_calls != null) parts.push(pr.model_calls + " panggilan model");
+    if (pr.model_usd != null) parts.push("$" + Number(pr.model_usd).toFixed(3));
+    return '<div class="progress">' + esc(parts.join(" · ")) + "</div>";
+  }
+
   function renderSummary() {
     var p = state.project, s = p.summary, block = exportBlocker(p);
     $("summary").innerHTML =
-      '<div><div class="k">Status</div><div class="v">' + statusChip(p.status) + "</div></div>" +
+      '<div><div class="k">Status</div><div class="v">' + statusChip(p.status) + "</div>" + progressHtml(p.progress) + "</div>" +
       '<div><div class="k">Subtotal</div><div class="v">' + rp(s.subtotal) + "</div></div>" +
       '<div><div class="k">PPN ' + num(Number(s.tax_pct) * 100) + "%</div><div class=\"v\">" + rp(s.tax) + "</div></div>" +
       '<div><div class="k">Total</div><div class="v">' + rp(s.total) + "</div></div>" +
@@ -321,6 +337,7 @@
     return '<div class="flag ' + esc(f.severity) + (f.resolved ? " done" : "") + '">' +
       '<span class="kind">' + esc(f.kind) + "</span>" + (f.severity === "block" && !f.resolved ? ' <span class="chip c-bad">blokir ekspor</span>' : "") +
       " · " + esc(f.message) +
+      (f.page_id ? ' <button class="btn ghost mini" data-page="' + f.page_id + '">Lihat halaman</button>' : "") +
       (f.resolved
         ? '<div class="meta">Selesai: ' + esc(f.resolution_note || "—") + ' <button class="btn ghost mini" data-reopen="' + f.id + '">Buka lagi</button></div>'
         : '<div class="res"><input type="text" placeholder="Keputusan (disimpan sebagai koreksi)" value="Sudah dicek dengan gambar" data-note="' + f.id + '">' +
@@ -329,6 +346,18 @@
   }
 
   function bindFlags(root) {
+    root.querySelectorAll("[data-page]").forEach(function (b) {
+      b.onclick = function (e) {
+        e.stopPropagation();
+        var box = b.closest(".flag"), shown = box.querySelector("img.pageview");
+        if (shown) { shown.remove(); b.textContent = "Lihat halaman"; return; }
+        var img = document.createElement("img");
+        img.className = "pageview"; img.alt = "Halaman gambar kerja"; img.loading = "lazy";
+        img.src = API + "/pages/" + b.dataset.page + "/image?size=900";
+        img.onerror = function () { img.replaceWith(Object.assign(document.createElement("div"), { className: "meta", textContent: "Halaman gagal dimuat." })); };
+        box.appendChild(img); b.textContent = "Sembunyikan halaman";
+      };
+    });
     root.querySelectorAll("[data-resolve]").forEach(function (b) {
       b.onclick = async function (e) {
         e.stopPropagation();
@@ -411,26 +440,96 @@
     } catch (e) { toast(e.message, true); }
   };
 
+  // Drawing PDFs go straight to the estimator's bucket with a one-time signed
+  // link (seconds for a 30 MB set, with progress). They never stream through
+  // LeadScout or the estimator. The link is a credential: it is never logged or
+  // shown. Where the estimator has no bucket (501), fall back to multipart.
+  function putWithProgress(url, file, headers, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("PUT", url);
+      Object.keys(headers || {}).forEach(function (k) { xhr.setRequestHeader(k, headers[k]); });
+      xhr.upload.onprogress = function (e) { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) resolve();
+        else reject(new Error("Upload " + file.name + " gagal (HTTP " + xhr.status + ")."));
+      };
+      xhr.onerror = function () { reject(new Error("Upload " + file.name + " gagal: jaringan terputus.")); };
+      xhr.send(file);
+    });
+  }
+
+  function mb(bytes) { return (bytes / 1e6).toLocaleString("id-ID", { maximumFractionDigits: 1 }) + " MB"; }
+
+  async function uploadFiles(projectId, files, say) {
+    var added = [], skipped = [];
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i], r;
+      var start = null;
+      try {
+        start = await api("/projects/" + projectId + "/uploads", jsonOpts("POST", { filename: f.name, size: f.size }));
+      } catch (e) {
+        if (e.status !== 501) throw e;
+      }
+      if (start) {
+        say("Mengunggah " + f.name + ": 0% dari " + mb(f.size));
+        await putWithProgress(start.upload_url, f, start.headers, function (x) {
+          say("Mengunggah " + f.name + ": " + Math.round(x * 100) + "% dari " + mb(f.size));
+        });
+        say("Memeriksa " + f.name + "…");
+        r = await api("/projects/" + projectId + "/uploads/complete", jsonOpts("POST", { key: start.key, filename: f.name }));
+      } else {
+        say("Mengunggah " + f.name + " (" + mb(f.size) + ")…");
+        var fd = new FormData(); fd.append("files", f);
+        r = await api("/projects/" + projectId + "/drawings", { method: "POST", body: fd });
+      }
+      added = added.concat(r.added || []);
+      skipped = skipped.concat(r.skipped || []);
+    }
+    return { added: added, skipped: skipped };
+  }
+
+  function skipReason(s) {
+    var m = /^already uploaded as (.+)$/.exec(s.reason || "");
+    return s.filename + ": " + (m ? "sudah pernah diunggah sebagai " + m[1] : s.reason);
+  }
+
   $("upload").onclick = async function () {
     var files = $("files").files;
     if (!state.project || !files.length) { toast("Pilih proyek dan file PDF dulu.", true); return; }
-    var force = "";
-    if (state.project.status === "review" || state.project.status === "exported") {
-      if (!confirm("Menjalankan ulang mengganti semua baris yang sudah ditinjau dan flag yang sudah diselesaikan (koreksi tetap disimpan). Lanjutkan?")) return;
-      force = "?force=true";
-    }
-    var btn = $("upload"); btn.disabled = true; btn.textContent = "Mengupload…";
+    var btn = $("upload"), say = function (t) { $("upStatus").textContent = t; };
+    btn.disabled = true; btn.textContent = "Mengunggah…";
     try {
-      var fd = new FormData();
-      for (var i = 0; i < files.length; i++) fd.append("files", files[i]);
-      await api("/projects/" + state.project.id + "/drawings", { method: "POST", body: fd });
-      btn.textContent = "Menjalankan…";
-      await api("/projects/" + state.project.id + "/run" + force, { method: "POST" });
+      var r = await uploadFiles(state.project.id, files, say);
       $("files").value = "";
-      toast("Gambar kerja sedang dibaca. Halaman ini memperbarui sendiri.");
+      var reviewed = state.project.status === "review" || state.project.status === "exported";
+      var msg = "";
+      if (r.skipped.length && !r.added.length) {
+        msg = "Tidak ada gambar baru yang diunggah:\n" + r.skipped.map(skipReason).join("\n") +
+          "\n\nMenjalankan ulang akan membaca gambar yang sama lagi, jadi hasilnya kemungkinan sama.";
+        if (reviewed) msg += " Baris yang sudah ditinjau dan flag yang sudah diselesaikan akan diganti (koreksi tetap disimpan).";
+        msg += "\n\nTetap jalankan ulang?";
+      } else if (reviewed) {
+        msg = (r.skipped.length ? "Dilewati:\n" + r.skipped.map(skipReason).join("\n") + "\n\n" : "") +
+          "Menjalankan ulang mengganti semua baris yang sudah ditinjau dan flag yang sudah diselesaikan (koreksi tetap disimpan). Lanjutkan?";
+      }
+      if (msg && !confirm(msg)) {
+        say(r.added.length ? r.added.length + " gambar baru diunggah, belum dijalankan." : "Tidak ada gambar baru; proyek tidak dijalankan ulang.");
+        await refresh();
+        return;
+      }
+      if (r.skipped.length && r.added.length) toast("Dilewati: " + r.skipped.map(skipReason).join("; "));
+      btn.textContent = "Menjalankan…";
+      await api("/projects/" + state.project.id + "/run" + (reviewed ? "?force=true" : ""), { method: "POST" });
+      say("");
+      toast("Gambar kerja sedang dibaca. Kemajuan tampil di kartu status.");
       await refresh();
-    } catch (e) { toast(e.message, true); }
-    btn.disabled = false; btn.textContent = "Upload & jalankan";
+    } catch (e) {
+      say("");
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false; btn.textContent = "Upload & jalankan";
+    }
   };
 
   loadProjects().catch(function (e) {

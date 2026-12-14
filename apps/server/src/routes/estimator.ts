@@ -15,9 +15,16 @@
  *
  * GET   projects · projects/:id · projects/:id/{lines,flags,pages,corrections,export.xlsx}
  *       pages/:id/image?bbox= · catalogue/items
- * POST  projects · projects/:id/drawings (multipart PDFs) · projects/:id/run[?force=true]
- *       flags/:id/{resolve,reopen}
+ * POST  projects · projects/:id/run[?force=true] · flags/:id/{resolve,reopen}
+ *       projects/:id/uploads · projects/:id/uploads/complete  (direct-to-bucket upload)
+ *       projects/:id/drawings (multipart PDFs; fallback when the estimator has no bucket)
  * PATCH lines/:id
+ *
+ * Drawing PDFs normally never pass through here: /uploads returns a one-time
+ * signed URL and the browser PUTs the file straight to the estimator's bucket,
+ * then calls /uploads/complete. Streaming a 30 MB set through LeadScout and the
+ * estimator took minutes or stalled; the direct PUT takes seconds. The signed
+ * URL comes back in a response body, which this proxy never logs.
  *
  * Errors from the estimator pass through unchanged (status + JSON `detail`).
  * 503 when ESTIMATOR_URL / ESTIMATOR_API_KEY are not set, 502/504 when the
@@ -34,7 +41,11 @@ const ALLOWED: Record<string, RegExp[]> = {
     /^pages\/\d+\/image$/,
     /^catalogue\/items$/,
   ],
-  POST: [/^projects$/, /^projects\/\d+\/(drawings|run)$/, /^flags\/\d+\/(resolve|reopen)$/],
+  POST: [
+    /^projects$/,
+    /^projects\/\d+\/(drawings|run|uploads|uploads\/complete)$/,
+    /^flags\/\d+\/(resolve|reopen)$/,
+  ],
   PATCH: [/^lines\/\d+$/],
 };
 
