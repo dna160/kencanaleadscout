@@ -759,6 +759,40 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     await app.close();
   });
 
+  it("gate: whoever presses Keluar types their own PIN; the exit is theirs, with the device and what left with it", async () => {
+    const routes = await import("../src/routes/kontrol.js");
+    routes.resetKontrolLockout();
+    const app = Fastify();
+    await routes.kontrolRoutes(app);
+    const other = await gate.saveGuard(db, { name: `${P} Rudi`, pin: "556677" });
+    const a = await seed("pa", today());
+    const b = await seed("pb", today());
+    await save(a.doId);
+    await save(b.doId);
+    const ids = [await planId(a.doId), await planId(b.doId)];
+    // The page is open under the first guard's PIN (a shared phone); someone else presses.
+    const press = (pin?: string) => app.inject({
+      method: "POST", url: "/api/kd/gate/exit",
+      headers: { "x-kd-pin": "742913", "x-kd-device": "HP-GATE1", "user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131.0" },
+      payload: { planIds: ids, ...(pin === undefined ? {} : { pin }) },
+    });
+    expect((await press()).statusCode).toBe(400);
+    const wrong = await press("000000");
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json().error).toMatch(/ketik salah/);
+    routes.resetKontrolLockout();
+    const ok = await press("556677");
+    expect(ok.json()).toMatchObject({ ok: true, guard: `${P} Rudi` });
+    expect((await plan.queue(db, today())).find((r) => r.do_ref === a.doId)).toMatchObject({ status: "out", out_by: `${P} Rudi` });
+    const ex = await gate.exitsOf(db, a.doId);
+    expect(ex).toHaveLength(1);
+    expect(ex[0]).toMatchObject({ by_name: `${P} Rudi`, device_id: "HP-GATE1", with_dos: b.sjNo, undone_at: null });
+    expect(ex[0]!.user_agent).toContain("Android");
+    expect((await plan.planLog(db, a.doId)).find((l) => l.to_v === "out")).toMatchObject({ by_name: `${P} Rudi`, source: "gate" });
+    expect(other.id).toBeTruthy();
+    await app.close();
+  });
+
   it("queue start date: old untouched DOs (the old Kontrol DO's) leave the queue; touched or newly created ones stay", async () => {
     const old = await seed("q1", plus(-3));
     await db`update erp_do_header set do_created_at = now() - interval '5 days' where id = ${old.doId}`;

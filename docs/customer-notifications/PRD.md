@@ -1280,6 +1280,17 @@ Built: 9b–9g, 9i (§23.14; see "Build (WP-9i)" there), the parts of 9h that ne
 **What each page does now (against §23.3 and §23.5).**
 - **Rencana Kirim.** DOs from Selaras, oldest first, with Prioritas Manager on top. Status filter: belum keluar, terkirim, perlu dikirim ulang, tanpa supir, dibatalkan, belum direncanakan, prioritas. Row actions: Rencanakan / Revisi / Tentukan supir, **Kirim ulang** (on a DO already out), Batalkan, Riwayat. A change to an existing plan takes an optional reason. **No cost field (D18).** Driver list with type (in-house, ekspedisi = hired truck, kurir aplikasi), usual plate, phone and vendor; picking a driver fills the usual plate; an app courier's plate stays empty (D17). Also: change feed with "Tandai sudah dilihat", **SPB dikirim pabrik**, exports, and the Excel import marked as an emergency fallback.
 - **Gerbang.** "Selamat datang, {nama}". Trucks grouped by driver, with "Supir belum ditentukan" and "Diambil pelanggan" as their own groups; earlier DOs marked "pendingan {tanggal}"; **Centang semua** per truck; address, items and sheets per DO. An app courier's plate must be typed. Changing a planned plate or driver needs a reason. Unlike Kontrol DO today, the plate is always recorded.
+- **Who pressed Keluar (17 Dec, after a guard disputed an exit recorded under his name).** Until 17 Dec:
+  - every DO in a truck group started ticked;
+  - the guard's PIN was asked once, when the page opened, and stayed valid while the tab was open.
+
+  So an exit could be pressed under another guard's open session on a shared phone, or a DO could leave with a truck it was not on. Now:
+  - DOs start **unticked**, and the exit dialog lists the DO numbers being let out;
+  - the guard types their **own PIN on every Keluar**, and the exit is recorded under that PIN's owner;
+  - each exit keeps the device (the page's own id such as "HP-AB12CD", the browser and the IP);
+  - the gate page locks after 15 minutes without a touch.
+
+  Riwayat (Dashboard rows and Cek status) shows each exit: time, who pressed, driver and plate, the DOs that left with it, the device, and whether it was undone or came back. Exits before 17 Dec have no device record.
 - **Dashboard.** Counters: DO hari ini, sudah keluar, belum keluar, perlu dikirim ulang, dalam antrian, ditunda, belum ada supir, SPB belum diterima (belum dikirim pabrik / di jalan). Each counter opens its list of DOs, with the row actions (14 Dec, owner request).
 - **Queue start date (14 Dec).** On the first day of real use, "Dalam antrian" showed 821 DOs. These were Selaras DOs from the last 14 days that were handled in the old Kontrol DO and never planned or ticked in LeadScout. They were not test data. The queue now leaves out a Selaras DO when all of these hold:
   - it is dated before the start date (`notify_settings.kd_queue_since`, set to 2026-12-14 by the migration);

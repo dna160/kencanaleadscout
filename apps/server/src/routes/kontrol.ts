@@ -20,7 +20,7 @@ import { getSql } from "../db/client.js";
 import { DispatchError } from "../notify/dispatch.js";
 import { holdFor, wibDate } from "../notify/rules.js";
 import {
-  checkRolePin, gateExit, gateList, gateUndo, guardByPin, listGuards, returnable, ROLES, rolesSet, saveGuard, setRolePin, spbList, spbReceive,
+  checkRolePin, exitsOf, gateExit, gateList, gateUndo, guardByPin, listGuards, returnable, ROLES, rolesSet, saveGuard, setRolePin, spbList, spbReceive,
   spbSent, tripsOn, type Guard, type Role,
 } from "../kontrol/gate.js";
 import { applyImport, importLog, previewImport } from "../kontrol/importExcel.js";
@@ -180,7 +180,8 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
     if (!(await role(db, req, reply, ["admin", "manager", "sales"]))) return;
     const doRef = str((req.query as { doRef?: unknown }).doRef);
     if (!doRef) return reply.code(400).send({ error: "doRef wajib." });
-    return { log: await planLog(db, doRef) };
+    const [log, exits] = await Promise.all([planLog(db, doRef), exitsOf(db, doRef)]);
+    return { log, exits };
   });
 
   // ── Admin: plan ────────────────────────────────────────────────────────────
@@ -597,16 +598,26 @@ export async function kontrolRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/kd/gate/exit", async (req, reply) => {
     const db = db0();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    const g = await guard(db, req, reply);
-    if (!g) return;
+    const session = await guard(db, req, reply);
+    if (!session) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
+    // Whoever presses Keluar types their own PIN again: an open page on a shared
+    // phone must not let anyone else's exit be recorded under its owner (17 Dec).
+    const pin = str(b["pin"])?.trim();
+    if (!pin) return reply.code(400).send({ error: "Ketik PIN Anda untuk mencatat siapa yang mengeluarkan truk." });
+    const g = await guardByPin(db, pin);
+    if (!g) {
+      fails.set(req.ip, [...recent(req.ip), Date.now()]);
+      return reply.code(401).send({ error: "PIN yang Anda ketik salah." });
+    }
     const ids = Array.isArray(b["planIds"]) ? (b["planIds"] as unknown[]).map(String) : [];
+    const client = { ip: req.ip, ua: hdr(req, "user-agent") ?? null, device: hdr(req, "x-kd-device") ?? null };
     const r = await run(reply, () =>
-      gateExit(db, { guard: g, planIds: ids, plate: str(b["plate"]), driver: str(b["driver"]), reason: str(b["reason"]), now: new Date() }),
+      gateExit(db, { guard: g, planIds: ids, plate: str(b["plate"]), driver: str(b["driver"]), reason: str(b["reason"]), client, now: new Date() }),
     );
     if (r) {
-      req.log.info({ guard: g.name, n: r.length }, "kontrol: gate exit");
-      return { ok: true, results: r };
+      req.log.info({ guard: g.name, session: session.name, n: r.length, device: client.device }, "kontrol: gate exit");
+      return { ok: true, guard: g.name, results: r };
     }
   });
 

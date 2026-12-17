@@ -335,13 +335,16 @@
 <dialog id="exitDlg"><form class="dlg" id="exitForm" method="dialog">
   <h3>Truk keluar</h3>
   <div class="muted" id="exitWhat"></div>
+  <div id="exitDos" style="margin:8px 0"></div>
   <div class="grid">
     <div class="fld"><label for="ePlate">No. polisi truk</label><input id="ePlate" autocomplete="off" /></div>
     <div class="fld"><label for="eDriver">Driver</label><input id="eDriver" autocomplete="off" /></div>
   </div>
   <div class="muted" style="margin-top:6px" id="eHint">Ubah bila berbeda dari rencana; perubahan tercatat atas nama Anda.</div>
   <div class="fld" id="eReasonFld" hidden><label for="eReason">Alasan perubahan (wajib)</label><input id="eReason" autocomplete="off" maxlength="200" placeholder="mis. truk diganti, supir izin" /></div>
-  <label class="gatechk"><input type="checkbox" id="eSure" /> Truk sudah keluar gerbang</label>
+  <label class="gatechk"><input type="checkbox" id="eSure" /> Truk sudah keluar gerbang, DO di atas ikut truk ini</label>
+  <div class="fld"><label for="ePin">PIN Anda (wajib setiap Keluar)</label><input id="ePin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" /></div>
+  <div class="muted">Keluar dicatat atas nama pemilik PIN ini, beserta jam dan HP yang dipakai.</div>
   <div class="err" id="exitErr" hidden></div>
   <div class="btns"><button class="btn ghost" type="button" data-close>Batal</button><button class="btn go" id="exitGo" type="submit" disabled>Keluar</button></div>
 </form></dialog>
@@ -409,6 +412,8 @@
   let TODAY = null;
   let MODE = null;
 
+  // This browser's own id, kept on the device: an exit record says which phone pressed it.
+  const DEVICE = ls.get("kd.device") || (() => { const d = "HP-" + Math.random().toString(36).slice(2, 8).toUpperCase(); ls.set("kd.device", d); return d; })();
   async function api(path, opts = {}) {
     const v = VIEWS[view];
     const headers = { ...(opts.body && !(opts.body instanceof FormData) ? { "content-type": "application/json" } : {}) };
@@ -419,6 +424,7 @@
     if (pin) headers["x-kd-pin"] = pin;
     const who = ls.get("kd.actor");
     if (who) headers["x-kd-actor"] = who;
+    headers["x-kd-device"] = DEVICE;
     const res = await fetch(path, { ...opts, headers });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 || res.status === 403 || res.status === 429) {
@@ -785,17 +791,25 @@
     } finally { $("planSave").disabled = false; }
   });
 
-  async function openLog(doRef) {
+  const devName = (ua) => !ua ? "-" : [/Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "Mac" : "",
+    /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : ""].filter(Boolean).join(" · ") || "browser lain";
+  const atLong = (ts) => new Date(ts).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  async function openLog(doRef, noDo) {
     const r = Q?.rows.find((x) => x.do_ref === doRef);
-    $("logTitle").textContent = `Riwayat ${r ? r.no_do : doRef}`;
+    $("logTitle").textContent = `Riwayat ${noDo || (r ? r.no_do : doRef)}`;
     $("logBody").innerHTML = `<div class="empty">Memuat…</div>`;
     $("logDlg").showModal();
     try {
-      const { log } = await api("/api/kd/log?doRef=" + encodeURIComponent(doRef));
-      $("logBody").innerHTML = log.length ? `<table><tr><th>Waktu</th><th>Apa</th><th>Dari</th><th>Menjadi</th><th>Oleh</th><th>Alasan</th></tr>${log.map((l) => `<tr>
+      const { log, exits = [] } = await api("/api/kd/log?doRef=" + encodeURIComponent(doRef));
+      const ex = exits.length ? `<b>Keluar gerbang</b><table><tr><th>Jam</th><th>Ditekan oleh (PIN)</th><th>Supir · plat</th><th>Keluar bersama</th><th>HP</th><th>Status</th></tr>${exits.map((x) => `<tr>
+        <td>${esc(atLong(x.departed_at))}</td><td><b>${esc(x.by_name || "-")}</b></td><td>${esc([x.driver, x.plate].filter(Boolean).join(" · ") || "-")}</td>
+        <td>${esc(x.with_dos || "-")}</td><td>${esc(x.device_id || "")} <span class="muted">${esc(devName(x.user_agent))}${x.client_ip ? ` · ${esc(x.client_ip)}` : ""}</span></td>
+        <td>${x.undone_at ? `dibatalkan ${esc(atLong(x.undone_at))}${x.undone_by ? ` oleh ${esc(x.undone_by)}` : ""}` : x.returned_at ? "kembali (kirim ulang)" : "keluar"}</td></tr>`).join("")}</table>
+        <p class="muted">"Ditekan oleh" = satpam yang PIN-nya dipakai. Sebelum 17 Des, PIN cukup sekali saat membuka halaman, jadi bisa jadi orang lain yang menekan di HP yang sama; sejak 17 Des PIN diketik setiap Keluar.</p><b>Perubahan rencana</b>` : "";
+      $("logBody").innerHTML = ex + (log.length ? `<table><tr><th>Waktu</th><th>Apa</th><th>Dari</th><th>Menjadi</th><th>Oleh</th><th>Alasan</th></tr>${log.map((l) => `<tr>
         <td>${esc(new Date(l.at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</td>
         <td>${esc(l.field)}</td><td>${esc(l.from_v ?? "-")}</td><td>${esc(l.to_v ?? "-")}</td><td>${esc(l.by_name ?? "-")}</td><td>${esc(l.reason ?? "")}</td></tr>`).join("")}</table>`
-        : `<div class="empty">Belum ada perubahan.</div>`;
+        : `<div class="empty">Belum ada perubahan.</div>`);
     } catch (e) { $("logBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   }
 
@@ -909,7 +923,7 @@
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
           <div><h3>${esc(truckTitle(t))}</h3><div class="who">${truckWho(t)}</div></div>
           <button class="btn ghost sm" type="button" data-all="${i}">Centang semua</button></div>
-        ${t.dos.map((d) => `<label class="tick"><input type="checkbox" data-t="${i}" value="${esc(d.plan_id)}" checked />
+        ${t.dos.map((d) => `<label class="tick"><input type="checkbox" data-t="${i}" value="${esc(d.plan_id)}" />
           <div style="flex:1"><div class="sj" style="font-weight:800">${esc(d.no_do)}${d.plan_date < G.today ? ` <span class="chip wait long">pendingan ${esc(day(d.plan_date))}${d.hold_reason ? ` · ${esc(holdText(d.hold_reason, d.hold_note))}` : ""}</span>` : d.hold_reason ? ` <span class="chip wait long">${esc(holdText(d.hold_reason, d.hold_note))}</span>` : ""}${d.priority ? ` <span class="chip neg">Prioritas</span>` : ""}${d.resend_n ? ` <span class="chip wait">kirim ulang</span>` : ""}</div>
           <div class="cust" style="font-weight:600">${esc(d.customer || "-")}</div>
           ${d.address ? `<div class="muted">${esc(d.address)}</div>` : ""}
@@ -938,6 +952,9 @@
       if (!ids.length) return toast("Centang DO yang ikut truk ini.");
       exitTruck = { t, ids };
       $("exitWhat").textContent = `${truckTitle(t)} · ${ids.length} DO`;
+      const picked = t.dos.filter((d) => ids.includes(d.plan_id));
+      $("exitDos").innerHTML = `<div class="card" style="padding:8px 12px;margin:0">${picked.map((d) => `<div><b>${esc(d.no_do)}</b> · ${esc(d.customer || "-")}</div>`).join("")}</div>`;
+      $("ePin").value = "";
       $("ePlate").value = t.plate || ""; $("eDriver").value = t.driver || "";
       $("ePlate").closest(".grid").hidden = t.mode !== "antar";
       $("ePlate").required = t.mode === "antar";
@@ -989,6 +1006,13 @@
         gateResend(rows[Number(b.dataset.ret)], "Barang kembali", "Barang yang sudah keluar kembali ke pabrik. DO masuk antrean admin; pelanggan tidak dikabari sekarang.")));
     } catch (e) { if (!authFail(e)) $("retOut").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   });
+  // An open gate page on a shared phone locks after 15 minutes without a touch.
+  let gateTouch = Date.now();
+  ["pointerdown", "keydown"].forEach((t) => document.addEventListener(t, () => { gateTouch = Date.now(); }, { passive: true }));
+  setInterval(() => {
+    if (view !== "gerbang" || !ss.get("kd.pin.gate") || Date.now() - gateTouch < 15 * 60000) return;
+    ss.set("kd.pin.gate", ""); showPin("Terkunci otomatis setelah 15 menit tidak dipakai. Masukkan PIN Anda.");
+  }, 30000);
   // A correction (not a plate typed for the first time) needs a reason (the change feed).
   function reasonNeeded() {
     const t = exitTruck?.t;
@@ -1006,7 +1030,8 @@
     $("exitGo").disabled = true;
     try {
       const t = exitTruck.t;
-      const body = { planIds: exitTruck.ids };
+      const body = { planIds: exitTruck.ids, pin: $("ePin").value.trim() };
+      if (!body.pin) { $("exitErr").hidden = false; $("exitErr").textContent = "Ketik PIN Anda."; $("exitGo").disabled = false; return; }
       if (t.mode === "antar") {
         if (!$("ePlate").value.trim()) { $("exitErr").hidden = false; $("exitErr").textContent = "Isi no. polisi kendaraan yang keluar."; $("exitGo").disabled = false; return; }
         if (reasonNeeded() && !$("eReason").value.trim()) { $("exitErr").hidden = false; $("exitErr").textContent = "Tulis alasan perubahan plat / supir."; $("exitGo").disabled = false; return; }
@@ -1015,12 +1040,14 @@
         if ($("eReason").value.trim()) body.reason = $("eReason").value.trim();
       }
       const r = await post("/api/kd/gate/exit", body);
+      $("ePin").value = "";
       $("exitDlg").close();
       const n = r.results.filter((x) => x.notify).length;
-      toast(`${r.results.length} DO keluar${n ? ` · ${n} pelanggan dikabari beberapa menit lagi` : ""}.`);
+      toast(`${r.results.length} DO keluar, dicatat atas nama ${r.guard}${n ? ` · ${n} pelanggan dikabari beberapa menit lagi` : ""}.`);
       loadGate();
     } catch (e) {
-      if (!authFail(e)) { $("exitErr").hidden = false; $("exitErr").textContent = e.message; $("exitGo").disabled = false; }
+      // A wrong PIN typed here is the presser's, not the page's: say so and stay.
+      if (e.message === "PIN yang Anda ketik salah." || !authFail(e)) { $("exitErr").hidden = false; $("exitErr").textContent = e.message; $("exitGo").disabled = false; }
     }
   });
 
@@ -1373,8 +1400,10 @@
         <div class="meta">${[r.sj_date ? `DO ${esc(day(r.sj_date))}` : "", r.driver_name ? `Supir ${esc(r.driver_name)}` : "", r.vehicle_plate ? esc(r.vehicle_plate) : "",
           `<b>${esc(STATUS_TXT[r.status] || r.status)}</b>`, r.plan_date && r.status === "planned" ? `rencana ${esc(day(r.plan_date))}` : "",
           r.out_at ? `Keluar gerbang ${esc(at(r.out_at))}${r.out_by ? ` · security ${esc(r.out_by)}` : ""}` : ""].filter(Boolean).join(" · ")}</div>
-        ${r.hold_reason ? `<div style="margin-top:4px">${holdChip(r)}</div>` : ""}</div></div>`).join("")
+        ${r.hold_reason ? `<div style="margin-top:4px">${holdChip(r)}</div>` : ""}</div>
+        <button class="btn ghost sm" type="button" data-flog="${esc(r.do_ref)}" data-fno="${esc(r.no_do)}">Riwayat</button></div>`).join("")
         : `<div class="empty">Tidak ditemukan.</div>`}</div>`;
+      $("dFindOut").querySelectorAll("[data-flog]").forEach((b) => b.addEventListener("click", () => openLog(b.dataset.flog, b.dataset.fno)));
     } catch (e) { if (!authFail(e)) toast(e.message); }
   });
 

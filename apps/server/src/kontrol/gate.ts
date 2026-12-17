@@ -234,6 +234,35 @@ export async function returnable(db: AnySql, q: string, today: string): Promise<
      limit 20`;
 }
 
+export interface ExitRecord {
+  id: string;
+  departed_at: Date;
+  by_name: string | null;
+  plate: string | null;
+  driver: string | null;
+  trip_id: string | null;
+  /** The other DOs let out with the same press (same truck). */
+  with_dos: string | null;
+  client_ip: string | null;
+  user_agent: string | null;
+  device_id: string | null;
+  undone_at: Date | null;
+  undone_by: string | null;
+  returned_at: Date | null;
+}
+
+/** Every gate exit of a DO, with who pressed, the device and what left with it (for Riwayat). */
+export async function exitsOf(db: AnySql, doRef: string): Promise<ExitRecord[]> {
+  return db<ExitRecord[]>`
+    select x.id::text, x.departed_at, x.by_name, x.plate, x.driver, x.trip_id::text,
+           (select string_agg(y.no_sj, ', ' order by y.id) from notify_departures y
+             where y.trip_id = x.trip_id and y.id <> x.id and y.undone_at is null) as with_dos,
+           x.client_ip, x.user_agent, x.device_id, x.undone_at, x.undone_by, x.returned_at
+      from notify_departures x
+     where x.do_id = ${doRef}
+     order by x.departed_at desc, x.id desc`;
+}
+
 export interface ExitInput {
   guard: Guard;
   planIds: string[];
@@ -242,6 +271,8 @@ export interface ExitInput {
   driver?: string | null;
   /** Why the plate or driver differs from the plan (the change feed). */
   reason?: string | null;
+  /** The device the press came from (IP, browser, the page's own device id). */
+  client?: { ip?: string | null; ua?: string | null; device?: string | null };
   now: Date;
 }
 
@@ -339,8 +370,10 @@ export async function gateExit(db: AnySql, input: ExitInput): Promise<ExitResult
       await tx`update kd_trips set n_do = n_do + 1, sheets = sheets + ${mq?.sheets ?? 0}, m2 = m2 + ${mq?.m2 ?? 0} where id = ${tripId}`;
 
       const [dep] = await tx<{ id: string }[]>`
-        insert into notify_departures (do_id, so_no, no_sj, plate, driver, by_name, departed_at, guard_id, plan_id, mode, trip_id)
-        values (${p.do_ref}, ${p.so_no}, ${p.no_do}, ${plate}, ${driver}, ${by}, ${input.now}, ${input.guard.id}, ${p.id}, ${p.mode}, ${tripId})
+        insert into notify_departures (do_id, so_no, no_sj, plate, driver, by_name, departed_at, guard_id, plan_id, mode, trip_id,
+                                       client_ip, user_agent, device_id)
+        values (${p.do_ref}, ${p.so_no}, ${p.no_do}, ${plate}, ${driver}, ${by}, ${input.now}, ${input.guard.id}, ${p.id}, ${p.mode}, ${tripId},
+                ${input.client?.ip?.slice(0, 64) ?? null}, ${input.client?.ua?.slice(0, 300) ?? null}, ${input.client?.device?.slice(0, 40) ?? null})
         returning id::text`;
       await tx`update kd_plan set status = 'out', out_at = ${input.now}, out_by = ${by}, departure_id = ${dep!.id},
                       updated_by = ${by}, updated_at = now() where id = ${p.id}`;

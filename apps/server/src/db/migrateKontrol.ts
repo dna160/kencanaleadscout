@@ -215,4 +215,9 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
         update notify_settings set kd_queue_since = date '2026-12-14' where id = 1;
       end if;
     end $$`);
+  // Who pressed Keluar, provably (17 Dec): the guard re-types their PIN on every
+  // exit, and the device it came from is kept for investigations.
+  await db`alter table notify_departures add column if not exists client_ip  text`;
+  await db`alter table notify_departures add column if not exists user_agent text`;
+  await db`alter table notify_departures add column if not exists device_id  text`;
 }
