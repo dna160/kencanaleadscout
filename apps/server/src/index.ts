@@ -63,6 +63,9 @@ import { notifyAdminRoutes } from "./routes/notify-admin.js";
 import { notifyChatRoutes } from "./routes/notify-chat.js";
 import { notifyDispatchRoutes } from "./routes/notify-dispatch.js";
 import { kontrolRoutes } from "./routes/kontrol.js";
+import { laporanDoRoutes } from "./routes/laporan-do.js";
+import { runDailyReportMigrations } from "./kontrol/doHistory.js";
+import { startDailyReport, stopDailyReport } from "./kontrol/dailyReportJob.js";
 import { startOrderSync, stopOrderSync } from "./erp/orderSync.js";
 import { erpWebhookRoutes } from "./routes/erp-webhook.js";
 import { notifyRoutes } from "./routes/notify.js";
@@ -85,6 +88,7 @@ async function bootDatabase(app: ReturnType<typeof Fastify>): Promise<void> {
     await runEventMigrations(db);
     await runNotifyMigrations(db);
     await runKontrolMigrations(db);
+    await runDailyReportMigrations(db);
     const n = await seedLeads(db);
     app.log.info({ seeded: n }, "database ready (migrated + seeded)");
   } catch (err) {
@@ -169,6 +173,7 @@ async function main(): Promise<void> {
   await app.register(notifyDispatchRoutes);
   // PRD §23: Kontrol DO (plan, gate, dashboard, sales, SPB).
   await app.register(kontrolRoutes);
+  await app.register(laporanDoRoutes);
 
   // [A] Scraper APIs.
   await app.register(enrichRoutes);
@@ -239,6 +244,8 @@ async function main(): Promise<void> {
   // the mode and sends nothing; shadow sends only to reps.
   await startNotifyDispatcher();
   startReplyAgent();
+  // Laporan DO Harian: end-of-day report to management through Smile.
+  startDailyReport(app.log);
 
   try {
     await app.listen({ host: config.host, port: config.port });
@@ -266,6 +273,7 @@ async function main(): Promise<void> {
     // It never throws, and it releases only rows this process owns.
     await stopOrderSync();
     stopReplyAgent();
+    stopDailyReport();
     await stopNotifyDispatcher();
     await stopEventDeriver();
     const erp = await stopErpSync();

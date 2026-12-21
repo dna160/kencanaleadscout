@@ -1,0 +1,337 @@
+/**
+ * Laporan DO Harian: the figures, the WhatsApp text, the Excel, the Smile
+ * client, and the end-of-day tick (once a day, paced, retried at most three
+ * times, never twice). The real-schema part is skipped without DATABASE_URL;
+ * it uses dates in 2031 so other suites' rows never mix into its totals.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import ExcelJS from "exceljs";
+import {
+  buildDailyWorkbook, delta, gatherDailyReport, longDateId, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
+} from "../src/kontrol/dailyReport.js";
+import { stableUuid, wibClock, type Sender } from "../src/kontrol/dailyReportJob.js";
+import { SmileClient, SmileError } from "../src/notify/smile.js";
+
+const fixture = (): DailyReport => ({
+  date: "2026-12-21",
+  generatedAt: new Date("2026-12-21T10:30:00Z"),
+  coverageFrom: "2025-01-02",
+  today: { dos: 3, lembar: 300, m2: 893.04, antar: { dos: 2, lembar: 200, m2: 595.36 }, ambil: { dos: 1, lembar: 100, m2: 297.68 } },
+  yesterday: { dos: 2, lembar: 250, m2: 744.2 },
+  yesterdayLabel: "kemarin",
+  gate: { dos: 2, lembar: 200, m2: 595.36 },
+  so: { dos: 4, lembar: 520, m2: 1547.94 },
+  mtd: { dos: 40, lembar: 5000, m2: 14884, prevM2: 13000, lyM2: 16000 },
+  ytd: { dos: 900, lembar: 100000, m2: 297680, lyM2: 300000 },
+  queue: { total: 2, overdue2: 1, items: [
+    { no_sj: "DO/1", sj_date: "2026-12-18", age_days: 3, customer: "CV Sinar Luas", sales: "Deasy", status: "Belum keluar", driver: "Eka", m2: 100, note: "" },
+    { no_sj: "DO/2", sj_date: "2026-12-21", age_days: 0, customer: "PT B", sales: "Havi", status: "Belum direncanakan", driver: "", m2: 50, note: "" },
+  ] },
+  bySales: [
+    { tim: "Project", sales: "Deasy", today: 595.36, yesterday: 744.2, mtd: 9000, prevMtd: 8000, ytd: 200000, dosMtd: 25 },
+    { tim: "Project", sales: "Havi", today: 297.68, yesterday: 0, mtd: 5884, prevMtd: 5000, ytd: 97680, dosMtd: 15 },
+  ],
+  byTim: [{ tim: "Project", today: 893.04, mtd: 14884, prevMtd: 13000, ytd: 297680 }],
+  topCustomers: [{ customer: "CV Sinar Luas", sales: "Deasy", m2: 595.36 }, { customer: "PT B", sales: "Havi", m2: 297.68 }],
+  dos: [
+    { no_sj: "DO/1", so_no: "SO/1", customer: "CV Sinar Luas", sales: "Deasy", tim: "Project", cara_kirim: "Diantar", lembar: 200, m2: 595.36, gate: "Keluar 14:05" },
+    { no_sj: "DO/3", so_no: "SO/3", customer: "PT B", sales: "Havi", tim: "Project", cara_kirim: "Diambil", lembar: 100, m2: 297.68, gate: "Belum keluar" },
+  ],
+  matrix: [
+    { tim: "Project", sales: "Deasy", customer: "CV Sinar Luas", months: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 595.36], weeks: [0, 0, 0, 595.36, 0], total: 661.36 },
+    { tim: "Project", sales: "Havi", customer: "PT B", months: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 297.68], weeks: [0, 0, 297.68, 0, 0], total: 297.68 },
+  ],
+});
+
+describe("Laporan DO Harian (pure)", () => {
+  it("dates: long Indonesian date, same period last month, week of month", () => {
+    expect(longDateId("2026-12-21")).toBe("Senin, 21 Desember 2026");
+    expect(sameDayPrevMonth("2026-03-31")).toEqual({ from: "2026-02-01", to: "2026-02-28" });
+    expect(sameDayPrevMonth("2026-01-15")).toEqual({ from: "2025-12-01", to: "2025-12-15" });
+    expect([1, 7, 8, 21, 22, 28, 29, 31].map(weekOfMonth)).toEqual([0, 0, 1, 2, 3, 3, 4, 4]);
+    expect(wibClock(new Date("2026-12-21T10:30:00Z"))).toBe("17:30");
+  });
+
+  it("delta: up, down, flat, no base", () => {
+    expect(delta(110, 100)).toBe("▲10%");
+    expect(delta(90, 100)).toBe("▼10%");
+    expect(delta(100, 100)).toBe("=");
+    expect(delta(100, 0)).toBe("");
+    expect(delta(100, null)).toBe("");
+  });
+
+  it("the WhatsApp text is short and carries today, gate, queue, SO, month, YTD, per tim", () => {
+    const t = renderDailySummary(fixture());
+    expect(t).toContain("*Laporan DO Harian · Senin, 21 Desember 2026*");
+    expect(t).toContain("📦 *DO hari ini:* 3 DO · 300 lbr · *893 m²* (kemarin 744 m², ▲20%)");
+    expect(t).toContain("🚚 *Keluar gerbang:* 2 DO · 595 m²");
+    expect(t).toContain("⏳ *Belum keluar:* 2 DO (1 tertahan ≥2 hari)");
+    expect(t).toContain("🧾 *SO masuk:* 4 SO · 1.548 m²");
+    expect(t).toContain("📅 *Desember s.d. tgl 21:* 14.884 m² (bln lalu 13.000 m², ▲14%)");
+    expect(t).toContain("📈 *YTD 2026:* 297.680 m² (thn lalu 300.000 m², ▼1%)");
+    expect(t).toContain("• Project: 893 · 14.884 ▲14%");
+    expect(t).toContain("1. CV Sinar Luas (Deasy) 595 m²");
+    expect(t).toContain("file Excel");
+    expect(t.split("\n").length).toBeLessThan(25);
+  });
+
+  it("without Kontrol DO the gate and queue lines are left out; partial history is flagged", () => {
+    const r = { ...fixture(), gate: null, queue: null, coverageFrom: "2026-10-01" };
+    const t = renderDailySummary(r, { withFile: false });
+    expect(t).not.toContain("Keluar gerbang");
+    expect(t).not.toContain("Belum keluar");
+    expect(t).toContain("data DO tersedia sejak 2026-10-01");
+    expect(t).not.toContain("file Excel");
+  });
+
+  it("the Excel has the five sheets, totals and the recap's subtotals", async () => {
+    const buf = await buildDailyWorkbook(fixture());
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(["Ringkasan", "Per Sales", "DO Hari Ini", "Antrian DO", "Rekap 2026"]);
+    const dw = wb.getWorksheet("DO Hari Ini")!;
+    expect(dw.getRow(4).getCell(2).value).toBe("Nomor DO");
+    expect(dw.getRow(5).getCell(10).value).toBe("Keluar 14:05");
+    const rk = wb.getWorksheet("Rekap 2026")!;
+    const labels: string[] = [];
+    rk.eachRow((row) => labels.push(String(row.getCell(1).value ?? "") + "|" + String(row.getCell(2).value ?? "")));
+    expect(labels).toContain("Project|Subtotal Deasy");
+    expect(labels).toContain("Subtotal tim Project|");
+    const total = rk.getRow(rk.rowCount);
+    expect(total.getCell(1).value).toBe("TOTAL");
+    expect(total.getCell(total.cellCount).value).toBeCloseTo(959.04, 2);
+  });
+
+  it("stable client ids are UUIDs and differ per chat", () => {
+    const a = stableUuid("laporan-do:text:2026-12-21:1:628111");
+    expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(stableUuid("laporan-do:text:2026-12-21:1:628111")).toBe(a);
+    expect(stableUuid("laporan-do:text:2026-12-21:1:628222")).not.toBe(a);
+  });
+});
+
+describe("Smile MCP client", () => {
+  function fakeSmile(onCall: (name: string, args: any) => any) {
+    const calls: { method: string; session: string | null; body: any }[] = [];
+    const f = (async (_url: string, init: any) => {
+      const body = JSON.parse(init.body);
+      calls.push({ method: body.method, session: init.headers["mcp-session-id"] ?? null, body });
+      if (init.headers.authorization !== "Bearer tok") return new Response("no", { status: 401 });
+      if (body.method === "initialize") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } }), {
+          headers: { "content-type": "application/json", "mcp-session-id": "sess-1" },
+        });
+      }
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const out = onCall(body.params.name, body.params.arguments);
+      // Streamed, as the SDK may answer.
+      const sse = `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: out })}\n\n`;
+      return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    return { f, calls };
+  }
+
+  it("initializes once, keeps the session, sends text and a base64 document", async () => {
+    const seen: any[] = [];
+    const { f, calls } = fakeSmile((name, args) => {
+      seen.push({ name, args });
+      return { content: [{ type: "text", text: JSON.stringify({ id: "m1", delivery: "sent" }) }], structuredContent: { id: "m1", delivery: "sent" } };
+    });
+    const c = new SmileClient({ url: "https://smile.test/mcp", token: "tok", fetch: f });
+    expect(await c.sendText("Administrator", "628111", "Halo")).toEqual({ id: "m1", delivery: "sent" });
+    await c.sendDocument("Administrator", "628111", Buffer.from("PK\u0003\u0004"), "Laporan DO Harian 2026-12-21.xlsx");
+    expect(calls.map((x) => x.method)).toEqual(["initialize", "notifications/initialized", "tools/call", "tools/call"]);
+    expect(calls[2]!.session).toBe("sess-1");
+    expect(seen[0]).toMatchObject({ name: "send_message", args: { account: "Administrator", chat: "628111", text: "Halo" } });
+    expect(seen[1].name).toBe("send_media");
+    expect(seen[1].args).toMatchObject({ kind: "document", file_name: "Laporan DO Harian 2026-12-21.xlsx", data: Buffer.from("PK\u0003\u0004").toString("base64") });
+  });
+
+  it("a refusal carries Smile's code; a bad token says so", async () => {
+    const { f } = fakeSmile(() => ({ isError: true, content: [{ type: "text", text: JSON.stringify({ code: "rate_limited", message: "slow down" }) }] }));
+    const c = new SmileClient({ url: "https://smile.test/mcp", token: "tok", fetch: f });
+    await expect(c.sendText(null, "628111", "x")).rejects.toMatchObject({ code: "rate_limited" });
+    const bad = new SmileClient({ url: "https://smile.test/mcp", token: "nope", fetch: f });
+    await expect(bad.sendText(null, "628111", "x")).rejects.toBeInstanceOf(SmileError);
+  });
+});
+
+const hasDb = Boolean(process.env.DATABASE_URL);
+const P = "lapdo";
+
+describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
+  const dbmod = await import("../src/db/client.js");
+  const job = await import("../src/kontrol/dailyReportJob.js");
+  const hist = await import("../src/kontrol/doHistory.js");
+  const { runErpStockMigrations } = await import("../src/db/migrateErpStock.js");
+  const { runOrderMigrations } = await import("../src/db/migrateOrders.js");
+  const { runEventMigrations } = await import("../src/db/migrateEvents.js");
+  const { runNotifyMigrations } = await import("../src/db/migrateNotify.js");
+  const { runKontrolMigrations } = await import("../src/db/migrateKontrol.js");
+  const { lockNotifySettings } = await import("./helpers/settingsLock.js");
+  let unlock: () => Promise<void> = async () => undefined;
+  let db: any;
+  const D = "2031-03-18"; // a Tuesday
+
+  class Rec implements Sender {
+    sent: { kind: string; chat: string; account: string | null; name?: string; clientId?: string }[] = [];
+    failFor = new Set<string>();
+    async sendText(account: string | null, chat: string, _t: string, clientId?: string) {
+      if (this.failFor.has(chat)) throw new Error("not_on_whatsapp");
+      this.sent.push({ kind: "text", chat, account, clientId });
+    }
+    async sendDocument(account: string | null, chat: string, _f: Buffer, name: string, _c?: string, clientId?: string) {
+      this.sent.push({ kind: "file", chat, account, name, clientId });
+    }
+  }
+
+  async function cleanup() {
+    await db`delete from erp_do_header where id like ${`${P}%`}`;
+    await db`delete from kd_do_hist where id like ${`${P}%`}`;
+    await db`delete from kd_so_hist where po_no like ${`${P}%`}`;
+    await db`delete from erp_so_line where id like ${`${P}%`}`;
+    await db`delete from erp_so_header where id like ${`${P}%`}`;
+    await db`delete from erp_sales where id like ${`${P}%`}`;
+    await db`update notify_settings set report_enabled = false, report_time = '17:30', report_numbers = '{}', report_group_jid = null,
+                    report_smile_account = null, report_send_file = true, report_skip_sunday = true, report_sent_on = null, report_last = null where id = 1`;
+  }
+
+  async function so(tag: string, rep: string, repId: string, customer: string, poDate: string, lines: [number, number, number][] = []) {
+    await db`insert into erp_so_header (id, po_no, so_number, customer_name_text, sales_name_id, sales_name_text, po_date, status_order)
+             values (${`${P}-h-${tag}`}, ${`${P}/SO/${tag}`}, ${`${P}/SO/${tag}`}, ${customer}, ${repId}, ${rep}, ${poDate}, 'Open')`;
+    let i = 0;
+    for (const [qty, p, l] of lines) {
+      await db`insert into erp_so_line (id, po_no, qty_order, p, l, qty_balance, sku_key) values (${`${P}-l-${tag}-${i++}`}, ${`${P}/SO/${tag}`}, ${qty}, ${p}, ${l}, 0, ${"x"})`;
+    }
+  }
+  async function dOrder(tag: string, soTag: string, sj: string, lembar: number, m2: number, o: { ambil?: boolean; cancel?: boolean; hist?: boolean } = {}) {
+    const table = o.hist ? "kd_do_hist" : "erp_do_header";
+    await db.unsafe(
+      `insert into ${table} (id, so_no, no_sj, sj_date, cara_kirim, cancel_order, customer_name_text, total_lembar, total_m2)
+       values ($1, $2, $3, $4::date, $5, $6, null, $7, $8)`,
+      [`${P}-d-${tag}`, `${P}/SO/${soTag}`, `${P}/DO/${tag}`, sj, o.ambil ? "di Ambil" : "di Antar", o.cancel ? "Yes" : "No", lembar, m2],
+    );
+  }
+
+  beforeAll(async () => {
+    db = dbmod.getSql();
+    unlock = await lockNotifySettings();
+    await runErpStockMigrations(db);
+    await runOrderMigrations(db);
+    await runEventMigrations(db);
+    await runNotifyMigrations(db);
+    await runKontrolMigrations(db);
+    await hist.runDailyReportMigrations(db);
+  }, 120_000);
+  beforeEach(async () => {
+    await cleanup();
+    await db`insert into erp_sales (id, sales_name, department) values (${`${P}-s1`}, 'Deasy', 'Project'), (${`${P}-s2`}, 'Suwondo', 'Retail')`;
+    await so("A", "Deasy", `${P}-s1`, "CV Sinar Luas", D, [[100, 1220, 2440]]);
+    await so("B", "Suwondo", `${P}-s2`, "Toko Maju", D, [[10, 0, 0]]);
+    await so("C", "Deasy", `${P}-s1`, "PT Lama", "2030-02-01");
+    await dOrder("1", "A", D, 100, 297.68);
+    await dOrder("2", "B", D, 10, 29.77, { ambil: true });
+    await dOrder("3", "A", D, 50, 148.84, { cancel: true }); // cancelled: never counted
+    await dOrder("4", "A", "2031-03-17", 20, 59.54); // yesterday
+    await dOrder("5", "B", "2031-02-10", 30, 89.3); // same period last month
+    await dOrder("6", "C", "2031-01-05", 40, 119.07, { hist: true }); // older than the mirror: from history, rep via kd_so_hist
+    await db`insert into kd_so_hist (po_no, sales_name_text, sales_name_id, customer_name_text) values (${`${P}/SO/C`}, 'Deasy', ${`${P}-s1`}, 'PT Lama')
+             on conflict (po_no) do nothing`;
+  });
+  afterAll(async () => {
+    if (db) await cleanup();
+    await unlock();
+  });
+
+  it("figures: today, yesterday, SO masuk, MTD vs last month, YTD with history, per tim, recap", async () => {
+    const r = await gatherDailyReport(db, D, new Date(`${D}T10:30:00Z`));
+    expect(r.today).toMatchObject({ dos: 2, lembar: 110, m2: 327.45 });
+    expect(r.today.ambil.dos).toBe(1);
+    expect(r.yesterday.m2).toBe(59.54);
+    expect(r.so.dos).toBe(2);
+    expect(r.so.m2).toBeCloseTo(100 * 1.22 * 2.44 + 10 * 2.9768, 1);
+    expect(r.mtd.m2).toBeCloseTo(327.45 + 59.54, 2);
+    expect(r.mtd.prevM2).toBeCloseTo(89.3, 2);
+    expect(r.ytd.m2).toBeCloseTo(327.45 + 59.54 + 89.3 + 119.07, 2);
+    expect(r.byTim.map((t) => t.tim).sort()).toEqual(["Project", "Retail"]);
+    const deasy = r.bySales.find((s) => s.sales === "Deasy")!;
+    expect(deasy).toMatchObject({ tim: "Project", today: 297.68, yesterday: 59.54 });
+    expect(deasy.ytd).toBeCloseTo(297.68 + 59.54 + 119.07, 2);
+    const lama = r.matrix.find((m) => m.customer === "PT Lama")!;
+    expect(lama).toMatchObject({ sales: "Deasy", tim: "Project" });
+    expect(lama.months[0]).toBeCloseTo(119.07, 2);
+    const sinar = r.matrix.find((m) => m.customer === "CV Sinar Luas")!;
+    expect(sinar.weeks[2]).toBeCloseTo(297.68 + 59.54, 2); // 17–18 March: W3
+    expect(r.dos.map((d) => d.no_sj)).toEqual([`${P}/DO/1`, `${P}/DO/2`]);
+    const buf = await buildDailyWorkbook(r);
+    expect(buf.subarray(0, 2).toString()).toBe("PK");
+  });
+
+  it("the tick sends once a day after the set time, paced, text then Excel, to group and numbers", async () => {
+    await db`update notify_settings set report_enabled = true, report_time = '17:30', report_numbers = '{+6281111111111,+6282222222222}',
+                    report_group_jid = '120363000000000001@g.us', report_smile_account = 'Administrator' where id = 1`;
+    const rec = new Rec();
+    const sleeps: number[] = [];
+    const deps = (iso: string) => ({ db, sender: rec, now: new Date(iso), sleep: async (ms: number) => void sleeps.push(ms), gapMs: 21_000 });
+    expect(await job.tickDailyReport(deps(`${D}T10:29:00Z`))).toBeNull(); // 17:29 WIB
+    const out = await job.tickDailyReport(deps(`${D}T10:31:00Z`));
+    expect(out!.sent).toEqual(["120363000000000001@g.us", "+6281111111111", "+6282222222222"]);
+    expect(rec.sent.map((s) => `${s.kind}:${s.chat}`)).toEqual([
+      "text:120363000000000001@g.us", "file:120363000000000001@g.us",
+      "text:6281111111111", "file:6281111111111", "text:6282222222222", "file:6282222222222",
+    ]);
+    expect(rec.sent.every((s) => s.account === "Administrator")).toBe(true);
+    expect(rec.sent[1]!.name).toBe(`Laporan DO Harian ${D}.xlsx`);
+    expect(sleeps).toEqual(Array(5).fill(21_000));
+    expect(await job.tickDailyReport(deps(`${D}T11:00:00Z`))).toBeNull(); // never twice
+    const s = await job.readReportSettings(db);
+    expect(s.sentOn).toBe(D);
+    expect(s.last).toMatchObject({ date: D, trigger: "jadwal", attempt: 1, summary: { dos: 2 } });
+  });
+
+  it("all recipients failing releases the day for another try, at most three tries", async () => {
+    await db`update notify_settings set report_enabled = true, report_numbers = '{+6281111111111}' where id = 1`;
+    const rec = new Rec();
+    rec.failFor.add("6281111111111");
+    const deps = { db, sender: rec, now: new Date(`${D}T11:00:00Z`), sleep: async () => undefined };
+    for (let i = 1; i <= 3; i++) {
+      const out = await job.tickDailyReport(deps);
+      expect(out!.attempt).toBe(i);
+      expect(out!.failed[0]!.error).toContain("not_on_whatsapp");
+    }
+    expect(await job.tickDailyReport(deps)).toBeNull();
+  });
+
+  it("off, Sunday, no recipients and no Smile are handled without sending", async () => {
+    const rec = new Rec();
+    expect(await job.tickDailyReport({ db, sender: rec, now: new Date(`${D}T11:00:00Z`) })).toBeNull(); // off
+    await db`update notify_settings set report_enabled = true where id = 1`;
+    expect(await job.tickDailyReport({ db, sender: rec, now: new Date("2031-03-16T11:00:00Z") })).toBeNull(); // Sunday
+    const none = await job.sendDailyReport({ db, sender: rec, now: new Date(`${D}T11:00:00Z`) }, { trigger: "manual" });
+    expect(none.outcome.failed[0]!.error).toContain("Belum ada penerima");
+    const noSmile = await job.sendDailyReport({ db, sender: null, now: new Date(`${D}T11:00:00Z`) }, { trigger: "manual", to: ["+6281111111111"] });
+    expect(noSmile.outcome.failed[0]!.error).toContain("Smile belum dihubungkan");
+    expect(rec.sent).toEqual([]);
+  });
+
+  it("history backfill pages Selaras read-only into kd_do_hist / kd_so_hist and stops at the mirror", async () => {
+    const pages: Record<string, unknown[][]> = {
+      do_header: [[
+        { id: `${P}-d-h1`, so_no: `${P}/SO/H`, no_sj: `${P}/DO/H1`, sj_date: "2030-05-02", total_lembar: 10, total_m2: 29.77, cancel_order: "No", created_at: "2030-05-01 10:00:00" },
+        { id: `${P}-d-h2`, so_no: `${P}/SO/H`, no_sj: `${P}/DO/H2`, sj_date: "2031-12-01", total_lembar: 10, total_m2: 29.77, created_at: "2031-11-30 10:00:00" },
+      ]],
+      so_header: [[{ id: `${P}-h-H`, po_no: `${P}/SO/H`, sales_name: `${P}-s1`, sales_name_label: "Deasy", customer_name_label: "PT H", po_date: "2030-04-30" }]],
+    };
+    const seen: any[] = [];
+    const res = await hist.backfillHistory(db, {
+      from: "2030-01-01", until: "2031-01-31", pageSize: 200,
+      fetch: async (t, o) => { seen.push({ t, o }); return { ok: true, rows: (pages[t]![o.page - 1] ?? []) as any, totalPages: 1, rateLimited: false } as any; },
+    });
+    expect(res).toMatchObject({ dos: 1, sos: 1, error: null });
+    expect(seen[0].o.params).toMatchObject({ created_at__gte: "2030-01-01 00:00:00", order_by: "created_at" });
+    const [h] = await db`select no_sj, total_m2::float8 as m2 from kd_do_hist where id = ${`${P}-d-h1`}`;
+    expect(h).toEqual({ no_sj: `${P}/DO/H1`, m2: 29.77 });
+    const [none] = await db`select count(*)::int as n from erp_do_header where id like ${`${P}-d-h%`}`;
+    expect(none.n).toBe(0); // the mirror is never touched
+  });
+});

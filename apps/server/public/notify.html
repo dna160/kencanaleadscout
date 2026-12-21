@@ -460,6 +460,35 @@
       </div>
     </div>
     <div class="card">
+      <h2>Laporan DO harian (manajemen)</h2>
+      <div class="body" id="rptCfg">
+        <p class="muted" style="margin:0 0 10px">Setiap sore ringkasan DO dikirim lewat WhatsApp (Smile): teks singkat plus file Excel (Ringkasan, Per Sales, DO Hari Ini, Antrian DO, Rekap tahunan). Data dari Selaras dan Kontrol DO, tanpa input manual.</p>
+        <div class="row" style="align-items:center">
+          <label class="chk" style="flex:1"><input type="checkbox" id="rptOn" /> Kirim otomatis setiap hari</label>
+          <label class="fld" style="flex:0 0 130px;min-width:110px">Jam (WIB)<input id="rptTime" type="text" inputmode="numeric" placeholder="17:30" maxlength="5" /></label>
+        </div>
+        <div class="row" style="align-items:center">
+          <label class="chk" style="flex:1"><input type="checkbox" id="rptFile" /> Lampirkan file Excel</label>
+          <label class="chk" style="flex:1"><input type="checkbox" id="rptSun" /> Lewati hari Minggu</label>
+        </div>
+        <div class="grid">
+          <label class="fld">Nomor penerima (pisahkan dengan koma, maks. 10)<input id="rptNumbers" type="text" inputmode="tel" autocomplete="off" placeholder="0812-…, 0813-…" /><small>Mis. Pak Aswan, Pak Yudi, Pak Nico.</small></label>
+          <label class="fld">Grup WhatsApp (opsional)<input id="rptGroup" type="text" autocomplete="off" placeholder="1203630000000000@g.us" /><small>JID grup laporan manajemen; nomor pengirim harus anggota grup.</small></label>
+          <label class="fld">Nomor pengirim di Smile<input id="rptAccount" type="text" autocomplete="off" placeholder="alias atau nomor di Smile" /><small id="rptSmileNote">Kosongkan bila token Smile hanya melihat satu nomor.</small></label>
+        </div>
+        <p class="muted" style="margin:8px 0 0" id="rptLast"></p>
+        <div class="row" style="margin-top:12px;align-items:flex-end;gap:8px;flex-wrap:wrap">
+          <button class="btn primary" id="rptSave" type="button">Simpan</button>
+          <button class="btn ghost" id="rptPreview" type="button">Pratinjau teks</button>
+          <button class="btn ghost" id="rptXlsx" type="button">Unduh Excel hari ini</button>
+          <label class="fld" style="flex:0 0 180px;min-width:150px;margin:0">Tes ke nomor<input id="rptTestNo" type="tel" inputmode="tel" placeholder="0812-…" /></label>
+          <button class="btn ghost" id="rptTest" type="button">Kirim tes</button>
+          <button class="btn ghost" id="rptHist" type="button" title="Ambil DO lama dari Selaras agar YTD lengkap">Isi riwayat DO</button>
+        </div>
+        <pre id="rptText" class="muted" style="white-space:pre-wrap;margin:12px 0 0;display:none;font-size:12px;background:var(--bg2,#f6f7f9);padding:10px;border-radius:8px"></pre>
+      </div>
+    </div>
+    <div class="card">
       <h2>Nama Anda</h2>
       <div class="body">
         <label class="fld">Dicatat pada setiap aksi admin (saklar, kirim sekarang, batalkan, nilai)
@@ -516,7 +545,7 @@
   // Tabs
   const tabs = [["t-live", "p-live"], ["t-chat", "p-chat"], ["t-ship", "p-ship"], ["t-queue", "p-queue"], ["t-shadow", "p-shadow"], ["t-sales", "p-sales"],
     ["t-cust", "p-cust"], ["t-pipe", "p-pipe"], ["t-cfg", "p-cfg"], ["t-log", "p-log"]];
-  const loaders = { "p-live": () => loadLive(), "p-chat": () => loadChats(), "p-ship": () => loadShip(), "p-cfg": () => loadRemind(), "p-queue": () => loadQueue(), "p-shadow": () => loadShadow(),
+  const loaders = { "p-live": () => loadLive(), "p-chat": () => loadChats(), "p-ship": () => loadShip(), "p-cfg": () => { loadRemind(); loadLaporan(); }, "p-queue": () => loadQueue(), "p-shadow": () => loadShadow(),
     "p-sales": () => loadSales(), "p-cust": () => loadOverrides(), "p-log": () => loadLog() };
   tabs.forEach(([t, p]) => $(t).addEventListener("click", () => {
     tabs.forEach(([t2, p2]) => { $(t2).setAttribute("aria-selected", String(t2 === t)); $(p2).hidden = p2 !== p; });
@@ -1382,6 +1411,63 @@
       toast("Pengaturan disimpan.");
       loadRemind();
     } catch (e) { toast(e.message + tokenHint()); }
+  });
+
+  // Konfigurasi: Laporan DO harian (end-of-day report to management via Smile).
+  async function loadLaporan() {
+    try {
+      const { settings: st, backfilling } = await api("/api/laporan-do/settings");
+      $("rptOn").checked = st.enabled;
+      $("rptTime").value = st.time;
+      $("rptFile").checked = st.sendFile;
+      $("rptSun").checked = st.skipSunday;
+      $("rptNumbers").value = st.numbers.map(localNo).join(", ");
+      $("rptGroup").value = st.groupJid || "";
+      $("rptAccount").value = st.smileAccount || "";
+      $("rptSmileNote").textContent = st.smileConfigured
+        ? "Kosongkan bila token Smile hanya melihat satu nomor."
+        : "Smile belum dihubungkan di server: isi SMILE_MCP_URL dan SMILE_MCP_TOKEN di Railway.";
+      const L = st.last;
+      $("rptLast").textContent = (L
+        ? `Terakhir: ${L.date} (${L.trigger}) · terkirim ke ${L.sent.length} · gagal ${L.failed.length}${L.failed.length ? ": " + L.failed.map((f) => f.error).join("; ") : ""}`
+        : "Belum pernah dikirim.") + (backfilling ? " · Pengisian riwayat DO sedang berjalan." : "");
+    } catch { /* database unavailable or no token */ }
+  }
+  $("rptSave").addEventListener("click", async () => {
+    const body = {
+      enabled: $("rptOn").checked, time: $("rptTime").value.trim(), sendFile: $("rptFile").checked, skipSunday: $("rptSun").checked,
+      numbers: $("rptNumbers").value.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean),
+      groupJid: $("rptGroup").value.trim(), smileAccount: $("rptAccount").value.trim(),
+    };
+    try { await api("/api/laporan-do/settings", { method: "PUT", body: JSON.stringify(body) }); toast("Pengaturan laporan disimpan."); loadLaporan(); }
+    catch (e) { toast(e.message + tokenHint()); }
+  });
+  $("rptPreview").addEventListener("click", async () => {
+    try { const r = await api("/api/laporan-do/preview"); $("rptText").textContent = r.text; $("rptText").style.display = "block"; }
+    catch (e) { toast(e.message + tokenHint()); }
+  });
+  $("rptXlsx").addEventListener("click", async () => {
+    try {
+      const headers = {}; const tok = store.get("notifyToken"); if (tok) headers["x-notify-token"] = tok;
+      const res = await fetch("/api/laporan-do/xlsx", { headers });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+      const name = (res.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "Laporan DO Harian.xlsx";
+      const a = document.createElement("a"); a.href = URL.createObjectURL(await res.blob()); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) { toast(e.message + tokenHint()); }
+  });
+  $("rptTest").addEventListener("click", async () => {
+    const no = $("rptTestNo").value.trim();
+    if (!no) return toast("Isi nomor tes dulu.");
+    try {
+      toast("Mengirim tes… (teks lalu Excel, ±30 detik)");
+      const { outcome } = await api("/api/laporan-do/kirim", { method: "POST", body: JSON.stringify({ to: [no] }) });
+      toast(outcome.sent.length ? "Tes terkirim." : "Tes gagal: " + outcome.failed.map((f) => f.error).join("; "));
+    } catch (e) { toast(e.message + tokenHint()); }
+  });
+  $("rptHist").addEventListener("click", async () => {
+    try { await api("/api/laporan-do/riwayat", { method: "POST", body: "{}" }); toast("Pengisian riwayat DO dimulai (beberapa menit)."); loadLaporan(); }
+    catch (e) { toast(e.message + tokenHint()); }
   });
 
   (async () => {
