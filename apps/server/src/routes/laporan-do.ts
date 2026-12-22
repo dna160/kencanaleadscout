@@ -16,9 +16,8 @@ import { normalizeNumber } from "@kencana/core";
 import { config } from "../config.js";
 import { getSql } from "../db/client.js";
 import { wibDate } from "../notify/rules.js";
-import { SmileClient, smileConfigFromEnv } from "../notify/smile.js";
 import { buildDailyWorkbook, dailyReportFile, gatherDailyReport, renderDailySummary } from "../kontrol/dailyReport.js";
-import { readReportSettings, recordManualSend, sendDailyReport } from "../kontrol/dailyReportJob.js";
+import { missingSender, readReportSettings, recordManualSend, sendDailyReport, senderFor } from "../kontrol/dailyReportJob.js";
 import { backfillHistory } from "../kontrol/doHistory.js";
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,6 +87,10 @@ export async function laporanDoRoutes(app: FastifyInstance): Promise<void> {
         set["report_group_name"] = jid && typeof b["groupName"] === "string" ? b["groupName"].trim().slice(0, 100) || null : null;
       }
     }
+    if (b["via"] !== undefined) {
+      if (b["via"] !== "kabar" && b["via"] !== "smile") errors.push("Pengirim harus kabar atau smile.");
+      else set["report_via"] = b["via"];
+    }
     if (b["smileAccount"] !== undefined) {
       const a = typeof b["smileAccount"] === "string" ? b["smileAccount"].trim().slice(0, 60) : "";
       set["report_smile_account"] = a || null;
@@ -127,14 +130,15 @@ export async function laporanDoRoutes(app: FastifyInstance): Promise<void> {
     if (!authorized(req, reply)) return;
     const db = getSql();
     if (!db) return reply.code(503).send({ error: "Database tidak tersedia." });
-    const cfg = smileConfigFromEnv();
-    if (!cfg) return reply.code(409).send({ error: "Smile belum dihubungkan: isi SMILE_MCP_URL dan SMILE_MCP_TOKEN di Railway." });
+    const settings = await readReportSettings(db);
+    const sender = senderFor(settings);
+    if (!sender) return reply.code(409).send({ error: missingSender(settings) });
     const b = (req.body ?? {}) as { date?: string; to?: unknown };
     const errors: string[] = [];
     const to = b.to !== undefined ? numbersFrom(b.to, errors) : undefined;
     if (errors.length) return reply.code(400).send({ error: errors[0] });
     const date = b.date && ISO.test(b.date) ? b.date : wibDate(new Date());
-    const { outcome } = await sendDailyReport({ db, sender: new SmileClient(cfg) }, { date, to, trigger: to?.length ? "tes" : "manual" });
+    const { outcome } = await sendDailyReport({ db, sender }, { date, to, trigger: to?.length ? "tes" : "manual" });
     if (!to?.length) await recordManualSend(db, outcome, wibDate(new Date()));
     return { outcome };
   });

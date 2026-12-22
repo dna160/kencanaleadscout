@@ -52,6 +52,9 @@ type WA interface {
 	SendImage(ctx context.Context, toPN, caption, mime string, data []byte, messageID string) error
 	// SendContact sends a vCard as a contact card (PRD §21.4).
 	SendContact(ctx context.Context, toPN, displayName, vcard, messageID string) error
+	// SendDocument uploads a file (an Excel or PDF report) and sends it as a
+	// document with its file name and an optional caption.
+	SendDocument(ctx context.Context, toPN, caption, mime, fileName string, data []byte, messageID string) error
 	Check(ctx context.Context, pns []string) ([]CheckResult, error)
 	// Groups lists the groups this number is in (PRD §23.6.6: the admin picks
 	// the coordination group for the 13:00 reminder).
@@ -279,6 +282,36 @@ func (w *MeowWA) SendImage(ctx context.Context, toPN, caption, mime string, data
 		FileLength:    proto.Uint64(up.FileLength),
 	}}
 	_, err = w.cl().SendMessage(ctx, jid, msg, whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)})
+	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
+		return ErrNotOnWhatsApp
+	}
+	return err
+}
+
+func (w *MeowWA) SendDocument(ctx context.Context, toPN, caption, mime, fileName string, data []byte, messageID string) error {
+	jid, err := pnJID(toPN)
+	if err != nil {
+		return err
+	}
+	up, err := w.cl().Upload(ctx, data, whatsmeow.MediaDocument)
+	if err != nil {
+		return fmt.Errorf("upload document: %w", err)
+	}
+	doc := &waE2E.DocumentMessage{
+		Mimetype:      proto.String(mime),
+		Title:         proto.String(fileName),
+		FileName:      proto.String(fileName),
+		URL:           proto.String(up.URL),
+		DirectPath:    proto.String(up.DirectPath),
+		MediaKey:      up.MediaKey,
+		FileEncSHA256: up.FileEncSHA256,
+		FileSHA256:    up.FileSHA256,
+		FileLength:    proto.Uint64(up.FileLength),
+	}
+	if caption != "" {
+		doc.Caption = proto.String(caption)
+	}
+	_, err = w.cl().SendMessage(ctx, jid, &waE2E.Message{DocumentMessage: doc}, whatsmeow.SendRequestExtra{ID: types.MessageID(messageID)})
 	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
 		return ErrNotOnWhatsApp
 	}

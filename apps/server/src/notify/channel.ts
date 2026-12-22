@@ -22,6 +22,8 @@ export interface OutboundMessage {
   idempotencyKey: string;
   /** Optional image; `text` is then its caption. */
   media?: { mime: string; dataB64: string };
+  /** Optional document (.xlsx or .pdf, e.g. the Laporan DO Harian); `text` is then its caption. */
+  document?: { fileName: string; dataB64: string };
 }
 
 export type SendStatus = "stubbed" | "queued" | "sent" | "failed";
@@ -93,6 +95,7 @@ export class GatewayChannel implements Channel {
       text: msg.text,
       idempotency_key: msg.idempotencyKey,
       ...(msg.media ? { image_b64: msg.media.dataB64, mime: msg.media.mime } : {}),
+      ...(msg.document ? { document_b64: msg.document.dataB64, file_name: msg.document.fileName } : {}),
     });
   }
 

@@ -462,7 +462,7 @@
     <div class="card">
       <h2>Laporan DO harian (manajemen)</h2>
       <div class="body" id="rptCfg">
-        <p class="muted" style="margin:0 0 10px">Setiap sore ringkasan DO dikirim lewat WhatsApp (Smile): teks singkat plus file Excel (Ringkasan, Per Sales, DO Hari Ini, Antrian DO, Rekap tahunan). Data dari Selaras dan Kontrol DO, tanpa input manual.</p>
+        <p class="muted" style="margin:0 0 10px">Setiap sore ringkasan DO dikirim lewat WhatsApp: teks singkat plus file Excel (Ringkasan, Per Sales, DO Hari Ini, Antrian DO, Rekap tahunan). Data dari Selaras dan Kontrol DO, tanpa input manual.</p>
         <div class="row" style="align-items:center">
           <label class="chk" style="flex:1"><input type="checkbox" id="rptOn" /> Kirim otomatis setiap hari</label>
           <label class="fld" style="flex:0 0 130px;min-width:110px">Jam (WIB)<input id="rptTime" type="text" inputmode="numeric" placeholder="17:30" maxlength="5" /></label>
@@ -474,7 +474,8 @@
         <div class="grid">
           <label class="fld">Nomor penerima (pisahkan dengan koma, maks. 10)<input id="rptNumbers" type="text" inputmode="tel" autocomplete="off" placeholder="0812-…, 0813-…" /><small>Mis. Pak Aswan, Pak Yudi, Pak Nico.</small></label>
           <label class="fld">Grup WhatsApp (opsional)<input id="rptGroup" type="text" autocomplete="off" placeholder="1203630000000000@g.us" /><small>JID grup laporan manajemen; nomor pengirim harus anggota grup.</small></label>
-          <label class="fld">Nomor pengirim di Smile<input id="rptAccount" type="text" autocomplete="off" placeholder="alias atau nomor di Smile" /><small id="rptSmileNote">Kosongkan bila token Smile hanya melihat satu nomor.</small></label>
+          <label class="fld">Dikirim lewat<select id="rptVia"><option value="kabar">Nomor Kabar Pesanan</option><option value="smile">Nomor di Smile</option></select><small id="rptViaNote"></small></label>
+          <label class="fld" id="rptAccountFld">Nomor pengirim di Smile<input id="rptAccount" type="text" autocomplete="off" placeholder="alias atau nomor di Smile" /><small id="rptSmileNote">Kosongkan bila token Smile hanya melihat satu nomor.</small></label>
         </div>
         <p class="muted" style="margin:8px 0 0" id="rptLast"></p>
         <div class="row" style="margin-top:12px;align-items:flex-end;gap:8px;flex-wrap:wrap">
@@ -1424,20 +1425,27 @@
       $("rptNumbers").value = st.numbers.map(localNo).join(", ");
       $("rptGroup").value = st.groupJid || "";
       $("rptAccount").value = st.smileAccount || "";
+      $("rptVia").value = st.via || "kabar";
+      $("rptViaNote").textContent = st.via === "smile" ? "" : st.gatewayConfigured
+        ? "Dikirim oleh nomor Kabar Pesanan, ikut antrean dan jeda pengirimannya. Untuk grup, nomor ini harus anggota grup."
+        : "Gateway WhatsApp Kabar Pesanan belum diatur di server.";
+      $("rptAccountFld").hidden = (st.via || "kabar") !== "smile";
       $("rptSmileNote").textContent = st.smileConfigured
         ? "Kosongkan bila token Smile hanya melihat satu nomor."
         : "Smile belum dihubungkan di server: isi SMILE_MCP_URL dan SMILE_MCP_TOKEN di Railway.";
       const L = st.last;
       $("rptLast").textContent = (L
         ? `Terakhir: ${L.date} (${L.trigger}) · terkirim ke ${L.sent.length} · gagal ${L.failed.length}${L.failed.length ? ": " + L.failed.map((f) => f.error).join("; ") : ""}`
-        : "Belum pernah dikirim.") + (backfilling ? " · Pengisian riwayat DO sedang berjalan." : "");
+        : "Belum pernah dikirim.") + (backfilling ? " · Pengisian riwayat DO sedang berjalan." : "")
+        + (st.test ? ` · Tes ke ${localNo(st.test.to)}: ${st.test.sent.length ? "terkirim" : "gagal" + (st.test.failed.length ? " (" + st.test.failed.map((f) => f.error).join("; ") + ")" : "")}` : "");
     } catch { /* database unavailable or no token */ }
   }
+  $("rptVia").addEventListener("change", () => { $("rptAccountFld").hidden = $("rptVia").value !== "smile"; });
   $("rptSave").addEventListener("click", async () => {
     const body = {
       enabled: $("rptOn").checked, time: $("rptTime").value.trim(), sendFile: $("rptFile").checked, skipSunday: $("rptSun").checked,
       numbers: $("rptNumbers").value.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean),
-      groupJid: $("rptGroup").value.trim(), smileAccount: $("rptAccount").value.trim(),
+      groupJid: $("rptGroup").value.trim(), smileAccount: $("rptAccount").value.trim(), via: $("rptVia").value,
     };
     try { await api("/api/laporan-do/settings", { method: "PUT", body: JSON.stringify(body) }); toast("Pengaturan laporan disimpan."); loadLaporan(); }
     catch (e) { toast(e.message + tokenHint()); }

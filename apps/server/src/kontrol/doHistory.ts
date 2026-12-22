@@ -13,6 +13,7 @@
  * API). Run again any time: rows upsert by id. Once the mirror covers a DO the
  * report prefers the mirror's copy.
  */
+import { normalizeNumber } from "@kencana/core";
 import type { Sql } from "../db/client.js";
 import { adaptSoHeaderRow, fetchRawPage, formatMirroredDatetime, type RawPageOptions, type RawPageResult } from "../erp/selarasClient.js";
 import { adaptDoHeaderRow } from "../erp/orderTables.js";
@@ -56,6 +57,30 @@ export async function runDailyReportMigrations(db: AnySql): Promise<void> {
   await db`alter table notify_settings add column if not exists report_skip_sunday boolean not null default true`;
   await db`alter table notify_settings add column if not exists report_sent_on   date`;
   await db`alter table notify_settings add column if not exists report_last      jsonb`;
+  // Which number sends: the Kabar Pesanan number (its WhatsApp gateway, the default) or a Smile number.
+  await db`alter table notify_settings add column if not exists report_via text not null default 'kabar'`;
+  await db`alter table notify_settings add column if not exists report_numbers_seeded boolean not null default false`;
+  // The one-time test send asked for through LAPORAN_DO_TEST_TO: its last outcome.
+  await db`alter table notify_settings add column if not exists report_test jsonb`;
+  await seedReportRecipients(db);
+}
+
+/**
+ * First recipients from the environment (LAPORAN_DO_NUMBERS, comma-separated),
+ * so they are set without the numbers living in the code. Applied once: after
+ * that, Konfigurasi owns the list (clearing it there is not undone on restart).
+ * Setting recipients sends nothing; the report stays off until switched on.
+ */
+export async function seedReportRecipients(db: AnySql, env: Record<string, string | undefined> = process.env): Promise<string[]> {
+  const raw = env["LAPORAN_DO_NUMBERS"]?.trim();
+  if (!raw) return [];
+  const numbers = [...new Set(raw.split(/[,;\n]/).map((n) => normalizeNumber(n.trim())).filter((n): n is string => Boolean(n)))].slice(0, 10);
+  if (!numbers.length) return [];
+  const r = await db`
+    update notify_settings set report_numbers = ${numbers}, report_numbers_seeded = true
+     where id = 1 and not report_numbers_seeded and report_numbers = '{}' returning id`;
+  if (!r.length) await db`update notify_settings set report_numbers_seeded = true where id = 1 and not report_numbers_seeded`;
+  return r.length ? numbers : [];
 }
 
 type Fetch = (table: "do_header" | "so_header", opts: RawPageOptions) => Promise<RawPageResult>;

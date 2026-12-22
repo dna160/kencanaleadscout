@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
@@ -60,6 +61,15 @@ func (f *fakeWA) SendImage(_ context.Context, to, caption, mime string, data []b
 		return f.sendErr
 	}
 	f.sent = append(f.sent, fmt.Sprintf("IMG %s|%s|%s|%d|%s", to, caption, mime, len(data), id))
+	return nil
+}
+func (f *fakeWA) SendDocument(_ context.Context, to, caption, mime, name string, data []byte, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		return f.sendErr
+	}
+	f.sent = append(f.sent, fmt.Sprintf("DOC %s|%s|%s|%s|%d|%s", to, caption, mime, name, len(data), id))
 	return nil
 }
 func (f *fakeWA) SendContact(_ context.Context, to, name, vcard, id string) error {
@@ -575,5 +585,57 @@ func TestSendContactCardIsQueuedAndSentAsACard(t *testing.T) {
 	newSender(wa, st, &recNotifier{}, SenderConfig{Idle: time.Second, MaxAttempts: 3}).Step(context.Background())
 	if len(wa.sent) != 1 || !strings.HasPrefix(wa.sent[0], "CARD +6281234567890|Free Antony|BEGIN:VCARD") {
 		t.Fatalf("sent %v", wa.sent)
+	}
+}
+
+// A real one-file zip: what an .xlsx looks like to content sniffing.
+var tinyZip = func() []byte {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, _ := zw.Create("[Content_Types].xml")
+	_, _ = f.Write([]byte("<Types/>"))
+	_ = zw.Close()
+	return buf.Bytes()
+}()
+
+func TestSendDocumentIsQueuedAndSentAsADocument(t *testing.T) {
+	st := NewMemStore()
+	srv := newAPI(&fakeWA{}, st)
+	defer srv.Close()
+	xlsx := "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	ok := map[string]string{"to_pn": "120363012345678901@g.us", "idempotency_key": "doc1",
+		"document_b64": base64.StdEncoding.EncodeToString(tinyZip), "file_name": "laporan-do-2026-12-22.xlsx"}
+	if code, out := post(t, srv, "/send", ok, true); code != 200 || out["queued"] != true {
+		t.Fatalf("document send: %d %v", code, out)
+	}
+	it := st.Get("doc1")
+	if it.FileName != "laporan-do-2026-12-22.xlsx" || it.MediaMime != xlsx || len(it.Media) != len(tinyZip) {
+		t.Fatalf("stored document: %+v", it)
+	}
+	z := base64.StdEncoding.EncodeToString(tinyZip)
+	for _, bad := range []map[string]string{
+		{"to_pn": "+6281234567890", "idempotency_key": "d2", "document_b64": z, "file_name": "x.exe"},
+		{"to_pn": "+6281234567890", "idempotency_key": "d3", "document_b64": base64.StdEncoding.EncodeToString([]byte("not a zip")), "file_name": "x.xlsx"},
+		{"to_pn": "+6281234567890", "idempotency_key": "d4", "document_b64": z, "file_name": "../x.xlsx"},
+		{"to_pn": "+6281234567890", "idempotency_key": "d5", "document_b64": z, "file_name": ""},
+		{"to_pn": "+6281234567890", "idempotency_key": "d6", "document_b64": z, "file_name": "x.xlsx",
+			"image_b64": base64.StdEncoding.EncodeToString(tinyPNG)},
+	} {
+		if code, _ := post(t, srv, "/send", bad, true); code != http.StatusBadRequest {
+			t.Fatalf("%v: want 400, got %d", bad["idempotency_key"], code)
+		}
+	}
+}
+
+func TestSenderSendsDocumentsAsDocuments(t *testing.T) {
+	st := NewMemStore()
+	wa := &fakeWA{connected: true, loggedIn: true}
+	xlsx := "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	_, _, _ = st.Enqueue(context.Background(), OutboxItem{Key: "k", MessageID: "m1", ToPN: "120363012345678901@g.us",
+		Body: "", MediaMime: xlsx, Media: tinyZip, FileName: "laporan.xlsx"})
+	newSender(wa, st, &recNotifier{}, SenderConfig{Idle: time.Second, MaxAttempts: 3}).Step(context.Background())
+	want := fmt.Sprintf("DOC 120363012345678901@g.us||%s|laporan.xlsx|%d|m1", xlsx, len(tinyZip))
+	if len(wa.sent) != 1 || wa.sent[0] != want {
+		t.Fatalf("sent %v, want %s", wa.sent, want)
 	}
 }

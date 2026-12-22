@@ -4,7 +4,8 @@ package main
 // needs `x-gateway-secret`.
 //
 //	POST /send        {to_pn, text, idempotency_key} → {message_id, queued}
-//	                  (to_pn may be a group JID, …@g.us, for internal messages)
+//	                  (to_pn may be a group JID, …@g.us, for internal messages;
+//	                  optional image_b64+mime, contact, or document_b64+file_name)
 //	POST /check       {pns: []}                      → [{pn, on_whatsapp, jid, lid?}]
 //	GET  /groups                                     → [{jid, name, participants}]
 //	GET  /health                                     → {connected, logged_in, jid, queue_depth, sent_today}
@@ -58,6 +59,34 @@ func readJSONLimit(r *http.Request, v any, limit int64) error {
 // MaxOutboundImageBytes caps an image sent through /send (decoded size).
 const MaxOutboundImageBytes = 15 << 20
 
+// documentMimes: the documents /send accepts, by extension; the bytes must match
+// (an .xlsx is a zip, a .pdf starts with %PDF).
+var documentMimes = map[string]string{
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pdf":  "application/pdf",
+}
+
+// documentType checks a document's name and bytes: a plain name (no path, at
+// most 120 characters) ending in .xlsx or .pdf, with bytes of that kind.
+func documentType(name string, b []byte) (string, string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 120 || strings.ContainsAny(name, "/\\\x00") || strings.HasPrefix(name, ".") {
+		return "", "", false
+	}
+	lower := strings.ToLower(name)
+	for ext, mime := range documentMimes {
+		if !strings.HasSuffix(lower, ext) {
+			continue
+		}
+		sniffed := http.DetectContentType(b)
+		if (ext == ".xlsx" && sniffed == "application/zip") || (ext == ".pdf" && sniffed == "application/pdf") {
+			return name, mime, true
+		}
+		return "", "", false
+	}
+	return "", "", false
+}
+
 // imageMimes are the only media types /send accepts, checked against the bytes.
 var imageMimes = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true}
 
@@ -82,6 +111,10 @@ type sendReq struct {
 	// Optional image: base64 bytes + declared type. Text becomes its caption.
 	ImageB64 string `json:"image_b64,omitempty"`
 	Mime     string `json:"mime,omitempty"`
+	// Optional document (an Excel or PDF report): base64 bytes + its file name.
+	// Text becomes its caption.
+	DocumentB64 string `json:"document_b64,omitempty"`
+	FileName    string `json:"file_name,omitempty"`
 	// Optional contact card (PRD §21.4), sent on its own; text is ignored.
 	Contact *struct {
 		Name  string `json:"name"`
@@ -101,11 +134,30 @@ func (a *API) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var media []byte
-	if req.Contact != nil {
-		if req.ImageB64 != "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "send a contact or an image, not both"})
+	fileName := ""
+	kinds := 0
+	for _, set := range []bool{req.Contact != nil, req.ImageB64 != "", req.DocumentB64 != ""} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds > 1 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "send one of a contact, an image or a document"})
+		return
+	}
+	if req.DocumentB64 != "" {
+		b, err := base64.StdEncoding.DecodeString(req.DocumentB64)
+		if err != nil || len(b) == 0 || len(b) > MaxOutboundImageBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "document_b64 must be base64, at most 15 MB"})
 			return
 		}
+		name, mime, ok := documentType(req.FileName, b)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "document must be an .xlsx or .pdf file with a plain file name"})
+			return
+		}
+		media, req.Mime, fileName = b, mime, name
+	} else if req.Contact != nil {
 		card, err := BuildVCard(req.Contact.Name, req.Contact.Phone)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -127,7 +179,7 @@ func (a *API) send(w http.ResponseWriter, r *http.Request) {
 		media, req.Mime = b, sniffed
 	}
 	if (media == nil && req.Text == "") || len(req.Text) > 4000 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text must be 1–4000 characters (or send an image)"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text must be 1–4000 characters (or send an image or a document)"})
 		return
 	}
 	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > 300 {
@@ -136,7 +188,7 @@ func (a *API) send(w http.ResponseWriter, r *http.Request) {
 	}
 	it, created, err := a.Store.Enqueue(r.Context(), OutboxItem{
 		Key: req.IdempotencyKey, MessageID: a.WA.NewMessageID(), ToPN: req.ToPN, Body: req.Text,
-		MediaMime: req.Mime, Media: media,
+		MediaMime: req.Mime, Media: media, FileName: fileName,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "outbox unavailable"})

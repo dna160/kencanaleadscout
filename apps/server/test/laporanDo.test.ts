@@ -4,6 +4,7 @@
  * times, never twice). The real-schema part is skipped without DATABASE_URL;
  * it uses dates in 2031 so other suites' rows never mix into its totals.
  */
+import type { OutboundMessage, SendResult } from "../src/notify/channel.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import {
@@ -162,6 +163,7 @@ const P = "lapdo";
 describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
   const dbmod = await import("../src/db/client.js");
   const job = await import("../src/kontrol/dailyReportJob.js");
+  const { GatewayChannel } = await import("../src/notify/channel.js");
   const hist = await import("../src/kontrol/doHistory.js");
   const { runErpStockMigrations } = await import("../src/db/migrateErpStock.js");
   const { runOrderMigrations } = await import("../src/db/migrateOrders.js");
@@ -193,7 +195,8 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     await db`delete from erp_so_header where id like ${`${P}%`}`;
     await db`delete from erp_sales where id like ${`${P}%`}`;
     await db`update notify_settings set report_enabled = false, report_time = '17:30', report_numbers = '{}', report_group_jid = null,
-                    report_smile_account = null, report_send_file = true, report_skip_sunday = true, report_sent_on = null, report_last = null where id = 1`;
+                    report_smile_account = null, report_send_file = true, report_skip_sunday = true, report_sent_on = null, report_last = null,
+                    report_via = 'kabar', report_test = null, report_numbers_seeded = false where id = 1`;
   }
 
   async function so(tag: string, rep: string, repId: string, customer: string, poDate: string, lines: [number, number, number][] = []) {
@@ -335,6 +338,9 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(await job.tickDailyReport({ db, sender: rec, now: new Date("2031-03-16T11:00:00Z") })).toBeNull(); // Sunday
     const none = await job.sendDailyReport({ db, sender: rec, now: new Date(`${D}T11:00:00Z`) }, { trigger: "manual" });
     expect(none.outcome.failed[0]!.error).toContain("Belum ada penerima");
+    const noGateway = await job.sendDailyReport({ db, sender: null, now: new Date(`${D}T11:00:00Z`) }, { trigger: "manual", to: ["+6281111111111"] });
+    expect(noGateway.outcome.failed[0]!.error).toContain("Gateway WhatsApp Kabar Pesanan belum diatur");
+    await db`update notify_settings set report_via = 'smile' where id = 1`;
     const noSmile = await job.sendDailyReport({ db, sender: null, now: new Date(`${D}T11:00:00Z`) }, { trigger: "manual", to: ["+6281111111111"] });
     expect(noSmile.outcome.failed[0]!.error).toContain("Smile belum dihubungkan");
     expect(rec.sent).toEqual([]);
@@ -359,5 +365,71 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(h).toEqual({ no_sj: `${P}/DO/H1`, m2: 29.77 });
     const [none] = await db`select count(*)::int as n from erp_do_header where id like ${`${P}-d-h%`}`;
     expect(none.n).toBe(0); // the mirror is never touched
+  });
+
+  // ── Sending from the Kabar Pesanan number (its WhatsApp gateway) ─────────────
+
+  it("the Kabar Pesanan sender hands text and the Excel to the gateway, unpaced here, and a refusal fails that recipient", async () => {
+    const msgs: OutboundMessage[] = [];
+    let refuse = false;
+    const ch = { async send(m: OutboundMessage): Promise<SendResult> {
+      msgs.push(m);
+      return refuse ? { status: "failed", providerMessageId: null, error: "to_pn must be E.164" } : { status: "queued", providerMessageId: "x", error: null };
+    } };
+    const gw = new job.GatewayReportSender(ch);
+    await db`update notify_settings set report_numbers = '{+6281111111111}', report_group_jid = '120363012345678901@g.us' where id = 1`;
+    let slept = 0;
+    const { outcome } = await job.sendDailyReport({ db, sender: gw, now: new Date(`${D}T11:00:00Z`), sleep: async () => void slept++ }, { trigger: "manual" });
+    expect(outcome.sent).toEqual(["120363012345678901@g.us", "+6281111111111"]);
+    expect(slept).toBe(0); // the gateway paces
+    expect(msgs.map((m) => m.to)).toEqual(["120363012345678901@g.us", "120363012345678901@g.us", "+6281111111111", "+6281111111111"]);
+    expect(msgs[0]!.text).toContain("Laporan DO Harian");
+    expect(msgs[1]!.document?.fileName).toMatch(/\.xlsx$/);
+    expect(Buffer.from(msgs[1]!.document!.dataB64, "base64").subarray(0, 2).toString()).toBe("PK");
+    expect(new Set(msgs.map((m) => m.idempotencyKey)).size).toBe(4);
+    refuse = true;
+    const bad = await job.sendDailyReport({ db, sender: gw, now: new Date(`${D}T11:00:00Z`) }, { trigger: "tes", to: ["+6282222222222"] });
+    expect(bad.outcome.failed[0]).toMatchObject({ to: "+6282222222222" });
+    expect(bad.outcome.failed[0]!.error).toContain("Gateway Kabar Pesanan");
+  });
+
+  it("the gateway channel sends a document as document_b64 + file_name", async () => {
+    const bodies: any[] = [];
+    const ch = new GatewayChannel("http://gw", "s", async (_u, init) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ message_id: "m1", queued: true }), { status: 200 });
+    });
+    const r = await ch.send({ to: "+6281111111111", text: "", idempotencyKey: "k", document: { fileName: "a.xlsx", dataB64: "UEs=" } });
+    expect(r.status).toBe("queued");
+    expect(bodies[0]).toMatchObject({ to_pn: "+6281111111111", document_b64: "UEs=", file_name: "a.xlsx" });
+    expect(bodies[0].image_b64).toBeUndefined();
+  });
+
+  it("first recipients come from LAPORAN_DO_NUMBERS once; a list cleared in Konfigurasi stays cleared", async () => {
+    const env = { LAPORAN_DO_NUMBERS: "+62 816-1406-817, +62 815-1110-0957,+62 816\u2011852\u2011051, 0816-919-744, x" };
+    expect(await hist.seedReportRecipients(db, env)).toEqual(["+628161406817", "+6281511100957", "+62816852051", "+62816919744"]);
+    expect((await job.readReportSettings(db)).numbers).toHaveLength(4);
+    expect((await job.readReportSettings(db)).enabled).toBe(false); // nothing is switched on
+    await db`update notify_settings set report_numbers = '{}' where id = 1`;
+    expect(await hist.seedReportRecipients(db, env)).toEqual([]);
+    expect((await job.readReportSettings(db)).numbers).toEqual([]);
+  });
+
+  it("LAPORAN_DO_TEST_TO sends one test to that number only, off or on; a failure is retried 10 minutes later, at most three times", async () => {
+    await db`update notify_settings set report_numbers = '{+6281111111111}' where id = 1`;
+    const rec = new Rec();
+    const env = { LAPORAN_DO_TEST_TO: "+62 821-6692-0588" };
+    const at = (min: number) => ({ db, sender: rec, now: new Date(new Date(`${D}T03:00:00Z`).getTime() + min * 60_000), sleep: async () => undefined });
+    rec.failFor.add("6282166920588");
+    expect((await job.tickTestSend(at(0), env))!.sent).toEqual([]);
+    expect(await job.tickTestSend(at(5), env)).toBeNull(); // too soon
+    rec.failFor.clear();
+    const ok = await job.tickTestSend(at(10), env);
+    expect(ok).toMatchObject({ sent: ["+6282166920588"], attempt: 2, trigger: "tes" });
+    expect(rec.sent.map((x) => x.chat)).toEqual(["6282166920588", "6282166920588"]); // text + Excel, to the test number only
+    expect(await job.tickTestSend(at(30), env)).toBeNull(); // once
+    expect((await job.readReportSettings(db)).test).toMatchObject({ to: "+6282166920588", sent: ["+6282166920588"] });
+    expect((await job.readReportSettings(db)).sentOn).toBeNull(); // the daily report is untouched
+    expect(await job.tickTestSend(at(40), {})).toBeNull();
   });
 });

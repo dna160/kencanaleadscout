@@ -14,10 +14,13 @@
  * for Konfigurasi to show.
  */
 import { createHash } from "node:crypto";
+import { normalizeNumber } from "@kencana/core";
 import type { Sql } from "../db/client.js";
 import { getSql } from "../db/client.js";
 import { wibDate } from "../notify/rules.js";
 import { SMILE_GAP_MS, SmileClient, smileConfigFromEnv } from "../notify/smile.js";
+import { config } from "../config.js";
+import { GatewayChannel, gatewayConfigured, type OutboundMessage, type SendResult } from "../notify/channel.js";
 import { buildDailyWorkbook, dailyReportFile, gatherDailyReport, renderDailySummary, type DailyReport } from "./dailyReport.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -34,8 +37,15 @@ export interface ReportSettings {
   skipSunday: boolean;
   sentOn: string | null;
   last: ReportOutcome | null;
+  /** "kabar": the Kabar Pesanan number through its gateway; "smile": a Smile number. */
+  via: ReportVia;
+  /** The last one-time test send (LAPORAN_DO_TEST_TO), with its number. */
+  test: (ReportOutcome & { to: string }) | null;
   smileConfigured: boolean;
+  gatewayConfigured: boolean;
 }
+
+export type ReportVia = "kabar" | "smile";
 
 export interface ReportOutcome {
   date: string;
@@ -50,8 +60,9 @@ export interface ReportOutcome {
 export async function readReportSettings(db: AnySql): Promise<ReportSettings> {
   const [s] = await db`
     select report_enabled, report_time, report_numbers, report_group_jid, report_group_name, report_smile_account,
-           report_send_file, report_skip_sunday, to_char(report_sent_on, 'YYYY-MM-DD') as sent_on, report_last
-      from notify_settings where id = 1`;
+           report_send_file, report_skip_sunday, to_char(report_sent_on, 'YYYY-MM-DD') as sent_on, report_last,
+           to_jsonb(s) ->> 'report_via' as report_via, to_jsonb(s) -> 'report_test' as report_test
+      from notify_settings s where id = 1`;
   return {
     enabled: s?.report_enabled ?? false,
     time: s?.report_time ?? "17:30",
@@ -63,9 +74,56 @@ export async function readReportSettings(db: AnySql): Promise<ReportSettings> {
     skipSunday: s?.report_skip_sunday ?? true,
     sentOn: s?.sent_on ?? null,
     last: s?.report_last ?? null,
+    via: s?.report_via === "smile" ? "smile" : "kabar",
+    test: s?.report_test ?? null,
     smileConfigured: smileConfigFromEnv() !== null,
+    gatewayConfigured: gatewayConfigured(),
   };
 }
+
+/**
+ * The report through the Kabar Pesanan number: its WhatsApp gateway queues,
+ * paces and caps every send (with the customer notices), so no gap is needed
+ * here. "Sent" means the gateway accepted it; it goes out within minutes.
+ */
+export class GatewayReportSender implements Sender {
+  readonly paces = true;
+  constructor(private readonly ch: { send(msg: OutboundMessage): Promise<SendResult> }) {}
+
+  private static to(chat: string): string {
+    return chat.endsWith("@g.us") || chat.startsWith("+") ? chat : `+${chat}`;
+  }
+
+  private async push(msg: OutboundMessage): Promise<void> {
+    const r = await this.ch.send(msg);
+    if (r.status === "failed") throw new Error(`Gateway Kabar Pesanan: ${r.error ?? "gagal"}`);
+  }
+
+  sendText(_account: string | null, chat: string, text: string, clientId = `${Date.now()}`) {
+    return this.push({ to: GatewayReportSender.to(chat), text, idempotencyKey: `laporan-do:${clientId}` });
+  }
+
+  sendDocument(_account: string | null, chat: string, file: Buffer, fileName: string, caption?: string, clientId = `${Date.now()}`) {
+    return this.push({
+      to: GatewayReportSender.to(chat), text: caption ?? "", idempotencyKey: `laporan-do:${clientId}`,
+      document: { fileName, dataB64: file.toString("base64") },
+    });
+  }
+}
+
+/** The sender for the configured route, or null when that route is not set up. */
+export function senderFor(s: Pick<ReportSettings, "via">): Sender | null {
+  if (s.via === "smile") {
+    const cfg = smileConfigFromEnv();
+    return cfg ? new SmileClient(cfg) : null; // a fresh session per run: Smile's expire after 30 min idle
+  }
+  return gatewayConfigured() ? new GatewayReportSender(new GatewayChannel(config.notify.gatewayUrl, config.notify.gatewaySecret)) : null;
+}
+
+export const missingSender = (s: Pick<ReportSettings, "via">) =>
+  s.via === "smile"
+    ? "Smile belum dihubungkan (SMILE_MCP_URL / SMILE_MCP_TOKEN)."
+    : "Gateway WhatsApp Kabar Pesanan belum diatur (WA_GATEWAY_URL / WA_GATEWAY_SECRET).";
 
 /** A UUID derived from a key, so a resend of the same report to the same chat is a no-op in Smile. */
 export function stableUuid(key: string): string {
@@ -79,13 +137,16 @@ export function wibClock(now: Date): string {
 }
 
 export interface Sender {
+  /** True when the sender queues and paces itself (the Kabar Pesanan gateway). */
+  readonly paces?: boolean;
   sendText(account: string | null, chat: string, text: string, clientId?: string): Promise<unknown>;
   sendDocument(account: string | null, chat: string, file: Buffer, fileName: string, caption?: string, clientId?: string): Promise<unknown>;
 }
 
 export interface RunDeps {
   db: AnySql;
-  sender: Sender | null;
+  /** The sender; `undefined` = the one the settings choose (senderFor). */
+  sender?: Sender | null;
   now?: Date;
   sleep?: (ms: number) => Promise<void>;
   gapMs?: number;
@@ -114,8 +175,9 @@ export async function sendDailyReport(
     failed: [],
     summary: { dos: report.today.dos, m2: report.today.m2, mtdM2: report.mtd.m2 },
   };
-  if (!deps.sender) {
-    outcome.failed.push({ to: "-", error: "Smile belum dihubungkan (SMILE_MCP_URL / SMILE_MCP_TOKEN)." });
+  const sender = deps.sender === undefined ? senderFor(s) : deps.sender;
+  if (!sender) {
+    outcome.failed.push({ to: "-", error: missingSender(s) });
     return { report, outcome };
   }
   if (!recipients.length) {
@@ -123,10 +185,10 @@ export async function sendDailyReport(
     return { report, outcome };
   }
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const gap = deps.gapMs ?? SMILE_GAP_MS;
+  const gap = deps.gapMs ?? (sender.paces ? 0 : SMILE_GAP_MS);
   let first = true;
   const paced = async <T>(f: () => Promise<T>) => {
-    if (!first) await sleep(gap);
+    if (!first && gap > 0) await sleep(gap);
     first = false;
     return f();
   };
@@ -134,10 +196,10 @@ export async function sendDailyReport(
     const chat = chatOf(to);
     const tag = opts.trigger === "tes" ? `tes:${now.toISOString()}` : `${date}:${opts.attempt ?? 1}`;
     try {
-      await paced(() => deps.sender!.sendText(s.smileAccount, chat, text, stableUuid(`laporan-do:text:${tag}:${chat}`)));
+      await paced(() => sender.sendText(s.smileAccount, chat, text, stableUuid(`laporan-do:text:${tag}:${chat}`)));
       if (file) {
         await paced(() =>
-          deps.sender!.sendDocument(s.smileAccount, chat, file, dailyReportFile(date), undefined, stableUuid(`laporan-do:file:${tag}:${chat}`)),
+          sender.sendDocument(s.smileAccount, chat, file, dailyReportFile(date), undefined, stableUuid(`laporan-do:file:${tag}:${chat}`)),
         );
       }
       outcome.sent.push(to);
@@ -195,21 +257,52 @@ export async function tickDailyReport(deps: RunDeps): Promise<ReportOutcome | nu
   return outcome;
 }
 
+/**
+ * A one-time test send asked for in the environment (LAPORAN_DO_TEST_TO, one
+ * number), for setting up without the Kabar Pesanan admin token. It goes to
+ * that number only, whether or not the daily report is on, once per number:
+ * a failed try is repeated 10 minutes later, at most three times. The outcome
+ * is kept in notify_settings.report_test.
+ */
+export async function tickTestSend(deps: RunDeps, env: Record<string, string | undefined> = process.env): Promise<ReportOutcome | null> {
+  const to = normalizeNumber(env["LAPORAN_DO_TEST_TO"]?.trim() ?? "");
+  if (!to) return null;
+  const now = deps.now ?? new Date();
+  const [row] = await deps.db`select report_test from notify_settings where id = 1`;
+  const prev = row?.report_test as (ReportOutcome & { to?: string }) | null;
+  const same = prev?.to === to;
+  if (same && (prev!.sent.length > 0 || prev!.attempt >= MAX_TRIES)) return null;
+  if (same && now.getTime() - new Date(prev!.at).getTime() < 10 * 60_000) return null;
+  const attempt = same ? prev!.attempt + 1 : 1;
+  let outcome: ReportOutcome;
+  try {
+    ({ outcome } = await sendDailyReport(deps, { to: [to], trigger: "tes", attempt }));
+  } catch (err) {
+    outcome = {
+      date: wibDate(now), at: now.toISOString(), trigger: "tes", attempt, sent: [],
+      failed: [{ to, error: err instanceof Error ? err.message : String(err) }], summary: { dos: 0, m2: 0, mtdM2: 0 },
+    };
+  }
+  outcome.attempt = attempt;
+  await deps.db`update notify_settings set report_test = ${deps.db.json({ ...outcome, to } as any)} where id = 1`;
+  return outcome;
+}
+
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 
 export function startDailyReport(log: { info: (o: object, m: string) => void; error: (o: object, m: string) => void } = console as any): void {
   if (timer) return;
-  const cfg = smileConfigFromEnv();
-  const sender = cfg ? new SmileClient(cfg) : null;
   timer = setInterval(async () => {
     const db = getSql();
     if (!db || running) return;
     running = true;
     try {
-      // A fresh session each run: Smile's MCP sessions expire after 30 minutes idle.
-      const out = await tickDailyReport({ db, sender: cfg ? new SmileClient(cfg) : sender });
+      // The sender follows the settings (Kabar Pesanan or Smile), chosen fresh each run.
+      const out = await tickDailyReport({ db });
       if (out) log.info({ sent: out.sent.length, failed: out.failed }, "laporan DO harian dikirim");
+      const test = await tickTestSend({ db });
+      if (test) log.info({ sent: test.sent.length, failed: test.failed }, "laporan DO harian: kirim tes");
     } catch (err) {
       log.error({ err: String(err) }, "laporan DO harian gagal");
     } finally {
