@@ -18,7 +18,7 @@ import { getSql } from "../db/client.js";
 import { wibDate } from "../notify/rules.js";
 import { SmileClient, smileConfigFromEnv } from "../notify/smile.js";
 import { buildDailyWorkbook, dailyReportFile, gatherDailyReport, renderDailySummary } from "../kontrol/dailyReport.js";
-import { readReportSettings, sendDailyReport } from "../kontrol/dailyReportJob.js";
+import { readReportSettings, recordManualSend, sendDailyReport } from "../kontrol/dailyReportJob.js";
 import { backfillHistory } from "../kontrol/doHistory.js";
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -135,7 +135,7 @@ export async function laporanDoRoutes(app: FastifyInstance): Promise<void> {
     if (errors.length) return reply.code(400).send({ error: errors[0] });
     const date = b.date && ISO.test(b.date) ? b.date : wibDate(new Date());
     const { outcome } = await sendDailyReport({ db, sender: new SmileClient(cfg) }, { date, to, trigger: to?.length ? "tes" : "manual" });
-    if (!to?.length) await db`update notify_settings set report_last = ${db.json(outcome as any)} where id = 1`;
+    if (!to?.length) await recordManualSend(db, outcome, wibDate(new Date()));
     return { outcome };
   });
 

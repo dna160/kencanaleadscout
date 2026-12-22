@@ -293,13 +293,39 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     await db`update notify_settings set report_enabled = true, report_numbers = '{+6281111111111}' where id = 1`;
     const rec = new Rec();
     rec.failFor.add("6281111111111");
-    const deps = { db, sender: rec, now: new Date(`${D}T11:00:00Z`), sleep: async () => undefined };
+    const at = (min: number) => ({ db, sender: rec, now: new Date(new Date(`${D}T11:00:00Z`).getTime() + min * 60_000), sleep: async () => undefined });
     for (let i = 1; i <= 3; i++) {
-      const out = await job.tickDailyReport(deps);
+      // A try within 15 minutes of a failed one waits: a short Smile outage does not use up the day.
+      if (i > 1) expect(await job.tickDailyReport(at((i - 1) * 15 - 1))).toBeNull();
+      const out = await job.tickDailyReport(at((i - 1) * 15));
       expect(out!.attempt).toBe(i);
       expect(out!.failed[0]!.error).toContain("not_on_whatsapp");
     }
-    expect(await job.tickDailyReport(deps)).toBeNull();
+    expect(await job.tickDailyReport(at(60))).toBeNull();
+  });
+
+  it("a cancelled DO is left out whatever the case of Selaras' flag", async () => {
+    await dOrder("cx", "A", D, 50, 148.84, { cancel: true });
+    await db`update erp_do_header set cancel_order = 'YES' where id = ${`${P}-d-cx`}`;
+    await dOrder("cy", "A", D, 50, 148.84, { hist: true });
+    await db`update kd_do_hist set cancel_order = 'yes' where id = ${`${P}-d-cy`}`;
+    const r = await gatherDailyReport(db, D, new Date(`${D}T11:00:00Z`));
+    expect(r.dos.map((d) => d.no_sj)).not.toEqual(expect.arrayContaining([`${P}/DO/cx`]));
+    expect(r.dos.map((d) => d.no_sj)).not.toEqual(expect.arrayContaining([`${P}/DO/cy`]));
+  });
+
+  it("a manual send of today's report that reached someone stops the scheduled one; a failed one does not", async () => {
+    await db`update notify_settings set report_enabled = true, report_numbers = '{+6281111111111}' where id = 1`;
+    const rec = new Rec();
+    const now = new Date(`${D}T09:00:00Z`); // 16:00 WIB, before the 17:30 schedule
+    const failed = { date: D, at: now.toISOString(), trigger: "manual" as const, attempt: 1, sent: [], failed: [{ to: "x", error: "e" }], summary: { dos: 1, m2: 1, mtdM2: 1 } };
+    await job.recordManualSend(db, failed, D);
+    expect((await job.readReportSettings(db)).sentOn).toBeNull();
+    const { outcome } = await job.sendDailyReport({ db, sender: rec, now, sleep: async () => undefined }, { date: D, trigger: "manual" });
+    expect(outcome.sent).toEqual(["+6281111111111"]);
+    await job.recordManualSend(db, outcome, D);
+    expect((await job.readReportSettings(db)).sentOn).toBe(D);
+    expect(await job.tickDailyReport({ db, sender: rec, now: new Date(`${D}T10:31:00Z`), sleep: async () => undefined })).toBeNull();
   });
 
   it("off, Sunday, no recipients and no Smile are handled without sending", async () => {

@@ -143,7 +143,7 @@ function doAllSql(withHist: boolean, withSoHist: boolean): string {
     ? `union all
        select h.id, h.so_no, h.no_sj, h.sj_date, h.customer_name_text, h.cara_kirim, h.total_lembar, h.total_m2
          from kd_do_hist h
-        where h.deleted_at is null and coalesce(h.cancel_order, 'No') <> 'Yes'
+        where h.deleted_at is null and lower(coalesce(h.cancel_order, '')) <> 'yes'
           and not exists (select 1 from erp_do_header x where x.id = h.id)`
     : "";
   const soHist = withSoHist
@@ -153,7 +153,7 @@ function doAllSql(withHist: boolean, withSoHist: boolean): string {
     with d as (
       select id, so_no, no_sj, sj_date, customer_name_text, cara_kirim, total_lembar, total_m2
         from erp_do_header
-       where deleted_at is null and coalesce(cancel_order, 'No') <> 'Yes'
+       where deleted_at is null and lower(coalesce(cancel_order, '')) <> 'yes'
       ${hist}
     )
     select d.id, d.so_no, coalesce(d.no_sj, d.id) as no_sj, d.sj_date,

@@ -148,7 +148,20 @@ export async function sendDailyReport(
   return { report, outcome };
 }
 
+/**
+ * Keeps the outcome of a manual send (Konfigurasi / API, not a test). A manual
+ * send of today's report that reached someone is today's report: the schedule
+ * then skips the day instead of sending it a second time.
+ */
+export async function recordManualSend(db: AnySql, outcome: ReportOutcome, today: string): Promise<void> {
+  const done = outcome.date === today && outcome.sent.length > 0;
+  await db`update notify_settings set report_last = ${db.json(outcome as any)},
+                  report_sent_on = case when ${done} then ${today}::date else report_sent_on end where id = 1`;
+}
+
 const MAX_TRIES = 3;
+/** A failed day is tried again only after this long, so a short Smile outage does not use up every try. */
+export const RETRY_GAP_MS = 15 * 60_000;
 
 /** One scheduler step. Returns the outcome when it ran. */
 export async function tickDailyReport(deps: RunDeps): Promise<ReportOutcome | null> {
@@ -157,8 +170,10 @@ export async function tickDailyReport(deps: RunDeps): Promise<ReportOutcome | nu
   const s = await readReportSettings(deps.db);
   if (!s.enabled || s.sentOn === today || wibClock(now) < s.time) return null;
   if (s.skipSunday && new Date(`${today}T00:00:00Z`).getUTCDay() === 0) return null;
-  const attempt = s.last?.date === today && s.last.trigger === "jadwal" ? s.last.attempt + 1 : 1;
+  const retry = s.last?.date === today && s.last.trigger === "jadwal";
+  const attempt = retry ? s.last!.attempt + 1 : 1;
   if (attempt > MAX_TRIES) return null;
+  if (retry && now.getTime() - new Date(s.last!.at).getTime() < RETRY_GAP_MS) return null;
   const claimed = await deps.db`
     update notify_settings set report_sent_on = ${today}::date
      where id = 1 and report_sent_on is distinct from ${today}::date returning id`;
