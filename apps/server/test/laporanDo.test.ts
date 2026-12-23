@@ -8,7 +8,7 @@ import type { OutboundMessage, SendResult } from "../src/notify/channel.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import {
-  buildDailyWorkbook, delta, gatherDailyReport, longDateId, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
+  buildDailyWorkbook, delta, gatherDailyReport, longDateId, productLineName, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
 } from "../src/kontrol/dailyReport.js";
 import { stableUuid, wibClock, type Sender } from "../src/kontrol/dailyReportJob.js";
 import { SmileClient, SmileError } from "../src/notify/smile.js";
@@ -34,6 +34,11 @@ const fixture = (): DailyReport => ({
   ],
   byTim: [{ tim: "Project", today: 893.04, mtd: 14884, prevMtd: 13000, ytd: 297680 }],
   topCustomers: [{ customer: "CV Sinar Luas", sales: "Deasy", m2: 595.36 }, { customer: "PT B", sales: "Havi", m2: 297.68 }],
+  productLines: [
+    { line: "Maco", today: { dos: 2, lembar: 200, m2: 595.36 }, mtd: { lembar: 3000, m2: 8930.4 } },
+    { line: "Alcopan", today: { dos: 1, lembar: 100, m2: 297.68 }, mtd: { lembar: 2000, m2: 5953.6 } },
+    { line: "Lainnya", today: { dos: 0, lembar: 0, m2: 0 }, mtd: { lembar: 12, m2: 0 } },
+  ],
   dos: [
     { no_sj: "DO/1", so_no: "SO/1", customer: "CV Sinar Luas", sales: "Deasy", tim: "Project", cara_kirim: "Diantar", lembar: 200, m2: 595.36, gate: "Keluar 14:05" },
     { no_sj: "DO/3", so_no: "SO/3", customer: "PT B", sales: "Havi", tim: "Project", cara_kirim: "Diambil", lembar: 100, m2: 297.68, gate: "Belum keluar" },
@@ -72,6 +77,8 @@ describe("Laporan DO Harian (pure)", () => {
     expect(t).toContain("📈 *YTD 2026:* 297.680 m² (thn lalu 300.000 m², ▼1%)");
     expect(t).toContain("• Project: 893 · 14.884 ▲14%");
     expect(t).toContain("1. CV Sinar Luas (Deasy) 595 m²");
+    expect(t).toContain("*Product line hari ini*\n• Maco: 200 lbr (595 m²)\n• Alcopan: 100 lbr (298 m²)");
+    expect(t).not.toContain("Lainnya:"); // nothing today
     expect(t).toContain("file Excel");
     expect(t.split("\n").length).toBeLessThan(25);
   });
@@ -85,22 +92,27 @@ describe("Laporan DO Harian (pure)", () => {
     expect(t).not.toContain("file Excel");
   });
 
-  it("the Excel has the five sheets, totals and the recap's subtotals", async () => {
+  it("the Excel has just Ringkasan (with product lines) and Per Sales", async () => {
     const buf = await buildDailyWorkbook(fixture());
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
-    expect(wb.worksheets.map((w) => w.name)).toEqual(["Ringkasan", "Per Sales", "DO Hari Ini", "Antrian DO", "Rekap 2026"]);
-    const dw = wb.getWorksheet("DO Hari Ini")!;
-    expect(dw.getRow(4).getCell(2).value).toBe("Nomor DO");
-    expect(dw.getRow(5).getCell(10).value).toBe("Keluar 14:05");
-    const rk = wb.getWorksheet("Rekap 2026")!;
-    const labels: string[] = [];
-    rk.eachRow((row) => labels.push(String(row.getCell(1).value ?? "") + "|" + String(row.getCell(2).value ?? "")));
-    expect(labels).toContain("Project|Subtotal Deasy");
-    expect(labels).toContain("Subtotal tim Project|");
-    const total = rk.getRow(rk.rowCount);
-    expect(total.getCell(1).value).toBe("TOTAL");
-    expect(total.getCell(total.cellCount).value).toBeCloseTo(959.04, 2);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(["Ringkasan", "Per Sales"]);
+    const rk = wb.getWorksheet("Ringkasan")!;
+    const rows: (string | number | null)[][] = [];
+    rk.eachRow((row) => rows.push([1, 2, 3, 4, 5, 6].map((i) => row.getCell(i).value as string | number | null)));
+    const head = rows.findIndex((r) => r[0] === "Product line");
+    expect(head).toBeGreaterThan(0);
+    expect(rows[head + 1]).toEqual(["Maco", 2, 200, 595.36, 3000, 8930.4]);
+    expect(rows[head + 2]).toEqual(["Alcopan", 1, 100, 297.68, 2000, 5953.6]);
+    expect(rows[head + 4]).toEqual(["Total", null, 300, 893.04, 5012, 14884]);
+    expect(String(rk.getCell(2, 1).value)).toContain("m² dari baris DO");
+  });
+
+  it("product line names read neatly", () => {
+    expect(productLineName("MACO")).toBe("Maco");
+    expect(productLineName(" alcopan ")).toBe("Alcopan");
+    expect(productLineName("SEVEN STAR")).toBe("Seven Star");
+    expect(productLineName(null)).toBe("Lainnya");
   });
 
   it("stable client ids are UUIDs and differ per chat", () => {
@@ -324,6 +336,15 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(row.m2).toBeCloseTo(2 * 6 + 10 * 2.9768, 4); // 1.5 × 4 m panels + standard sheets; accessories no m²
     // A DO without lines counts its sheets × a standard sheet.
     expect(r.dos.find((d) => d.no_sj === `${P}/DO/1`)!.m2).toBeCloseTo(100 * 2.9768, 2);
+    // Product lines come from the same lines, by the SO line's brand.
+    await db`update erp_so_line set brand_text = 'MACO' where id = ${`${P}-l-big`}`;
+    await db`update erp_so_line set brand_text = 'ALCOPAN' where id = ${`${P}-l-std`}`;
+    const r2 = await gatherDailyReport(db, D, new Date(`${D}T11:00:00Z`));
+    const by = (n: string) => r2.productLines.find((x) => x.line === n);
+    expect(by("Maco")!.today).toEqual({ dos: 1, lembar: 2, m2: 12 });
+    expect(by("Alcopan")!.today.lembar).toBe(10);
+    expect(by("Alcopan")!.today.m2).toBeCloseTo(29.77, 2);
+    expect(by("Lainnya")!.today.lembar).toBeGreaterThanOrEqual(5); // the accessory line, no m²
   });
 
   it("a cancelled DO is left out whatever the case of Selaras' flag", async () => {

@@ -13,7 +13,7 @@
  * of older DOs and SO headers filled once by `backfillHistory()` (doHistory.ts).
  * Nothing here writes to the mirror, so no order event can fire from it.
  *
- * Output: one .xlsx (Ringkasan, Per Sales, DO Hari Ini, Antrian DO, Rekap {tahun})
+ * Output: one .xlsx (Ringkasan with product lines, Per Sales)
  * and one short WhatsApp text.
  *
  * m² comes from the DO lines, as Kontrol DO counts it: each line's sheets
@@ -83,6 +83,19 @@ export interface MatrixRow {
   total: number;
 }
 
+export interface ProductLine {
+  line: string;
+  today: Qty;
+  mtd: { lembar: number; m2: number };
+}
+
+/** "MACO" / "alcopan" → "Maco" / "Alcopan"; no brand → "Lainnya". */
+export function productLineName(brand: string | null | undefined): string {
+  const b = brand?.trim();
+  if (!b) return "Lainnya";
+  return b.toLowerCase().replace(/(^|[\s/-])(\p{L})/gu, (_m, sep: string, c: string) => sep + c.toUpperCase());
+}
+
 export interface DailyReport {
   date: string;
   generatedAt: Date;
@@ -101,6 +114,8 @@ export interface DailyReport {
   bySales: SalesRow[];
   byTim: { tim: string; today: number; mtd: number; prevMtd: number; ytd: number }[];
   topCustomers: { customer: string; sales: string; m2: number }[];
+  /** Sheets and m² per product line (SO line brand), today and month to date. */
+  productLines: ProductLine[];
   dos: DoRow[];
   matrix: MatrixRow[];
 }
@@ -145,11 +160,14 @@ const has = async (db: AnySql, table: string): Promise<boolean> => {
 /** A standard ACP sheet, 1220 × 2440 mm, in m². */
 const SHEET = 2.9768;
 
+/** m² of one sheet on a DO line: the panel's size, else a standard sheet for a panel, else none (accessories). */
+const LINE_M2 = `(case when coalesce(sl.p, 0) > 0 and coalesce(sl.l, 0) > 0 then sl.p * sl.l / 1e6
+                       when coalesce(sl.th_panel, 0) > 0 then ${SHEET} else 0 end)`;
+
 /** Sheets and m² per DO from its lines (see the header comment). */
 const DO_LINES_SQL = `
   select l.sj_id, sum(l.qty_delivered) as lembar, count(*) as n,
-         sum(l.qty_delivered * case when coalesce(sl.p, 0) > 0 and coalesce(sl.l, 0) > 0 then sl.p * sl.l / 1e6
-                                    when coalesce(sl.th_panel, 0) > 0 then ${SHEET} else 0 end) as m2
+         sum(l.qty_delivered * ${LINE_M2}) as m2
     from erp_do_line l left join erp_so_line sl on sl.id = l.so_item_no
    where l.deleted_at is null
    group by l.sj_id`;
@@ -392,6 +410,37 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
     (a, b) => a.tim.localeCompare(b.tim) || a.sales.localeCompare(b.sales) || b.total - a.total || a.customer.localeCompare(b.customer),
   );
 
+  // Product lines: the DO lines of this month's mirror DOs, grouped by the SO line's brand (same m² rule as above).
+  const pl = (await db.unsafe(
+    `select sl.brand_text as brand,
+            count(distinct d.id) filter (where d.sj_date = $2::date)::int as dos_today,
+            coalesce(sum(l.qty_delivered) filter (where d.sj_date = $2::date), 0)::float8 as lembar_today,
+            coalesce(sum(l.qty_delivered * ${LINE_M2}) filter (where d.sj_date = $2::date), 0)::float8 as m2_today,
+            coalesce(sum(l.qty_delivered), 0)::float8 as lembar_mtd,
+            coalesce(sum(l.qty_delivered * ${LINE_M2}), 0)::float8 as m2_mtd
+       from erp_do_header d
+       join erp_do_line l on l.sj_id = d.id and l.deleted_at is null
+       left join erp_so_line sl on sl.id = l.so_item_no
+      where d.deleted_at is null and lower(coalesce(d.cancel_order, '')) <> 'yes'
+        and d.sj_date between $1::date and $2::date
+      group by 1`,
+    [monthFrom, date],
+  )) as { brand: string | null; dos_today: number; lembar_today: number; m2_today: number; lembar_mtd: number; m2_mtd: number }[];
+  const plMap = new Map<string, ProductLine>();
+  for (const x of pl) {
+    const line = productLineName(x.brand);
+    const cur = plMap.get(line) ?? { line, today: { dos: 0, lembar: 0, m2: 0 }, mtd: { lembar: 0, m2: 0 } };
+    cur.today.dos += x.dos_today;
+    cur.today.lembar += Math.round(x.lembar_today);
+    cur.today.m2 = r2(cur.today.m2 + x.m2_today);
+    cur.mtd.lembar += Math.round(x.lembar_mtd);
+    cur.mtd.m2 = r2(cur.mtd.m2 + x.m2_mtd);
+    plMap.set(line, cur);
+  }
+  const productLines = [...plMap.values()]
+    .filter((x) => x.mtd.lembar > 0)
+    .sort((a, b) => (a.line === "Lainnya" ? 1 : 0) - (b.line === "Lainnya" ? 1 : 0) || b.today.m2 - a.today.m2 || b.mtd.m2 - a.mtd.m2);
+
   const todayQ = sumQ(todayRows);
   return {
     date,
@@ -412,6 +461,7 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
     bySales,
     byTim,
     topCustomers,
+    productLines,
     dos,
     matrix,
   };
@@ -450,6 +500,11 @@ export function renderDailySummary(r: DailyReport, opts: { withFile?: boolean } 
   if (r.gate) L.push(`🚚 *Keluar gerbang:* ${fmt(r.gate.dos)} DO · ${fmt(r.gate.m2)} m²`);
   if (r.queue) L.push(`⏳ *Belum keluar:* ${fmt(r.queue.total)} DO${r.queue.overdue2 ? ` (${fmt(r.queue.overdue2)} tertahan ≥2 hari)` : ""}`);
   L.push(`🧾 *SO masuk:* ${fmt(r.so.dos)} SO · ${fmt(r.so.m2)} m²`);
+  const lines = r.productLines.filter((x) => x.today.lembar > 0);
+  if (lines.length) {
+    L.push("", "*Product line hari ini*");
+    for (const x of lines) L.push(`• ${x.line}: ${fmt(x.today.lembar)} lbr (${fmt(x.today.m2)} m²)`);
+  }
   L.push("");
   const mName = MONTHS_ID[Number(r.date.slice(5, 7)) - 1];
   L.push(`📅 *${mName} s.d. tgl ${Number(r.date.slice(8, 10))}:* ${fmt(r.mtd.m2)} m²${dd(r.mtd.m2, r.mtd.prevM2, "bln lalu")}`);
@@ -465,7 +520,7 @@ export function renderDailySummary(r: DailyReport, opts: { withFile?: boolean } 
   if (r.coverageFrom && r.coverageFrom > `${r.date.slice(0, 4)}-01-01`) {
     L.push("", `_Catatan: data DO tersedia sejak ${r.coverageFrom}; YTD belum lengkap._`);
   }
-  if (opts.withFile !== false) L.push("", "Rincian per sales, per DO dan rekap tahunan ada di file Excel.");
+  if (opts.withFile !== false) L.push("", "Ringkasan dan rincian per sales ada di file Excel.");
   return L.join("\n");
 }
 
@@ -535,7 +590,7 @@ export async function buildDailyWorkbook(r: DailyReport): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = "LeadScout · Kontrol DO";
   wb.created = r.generatedAt;
-  const sub = `Sumber: Selaras (XTable) & Kontrol DO · dibuat ${r.generatedAt.toISOString().slice(0, 16).replace("T", " ")} UTC · m² = total m² DO di Selaras`;
+  const sub = `Sumber: Selaras (XTable) & Kontrol DO · dibuat ${r.generatedAt.toISOString().slice(0, 16).replace("T", " ")} UTC · m² dari baris DO (ukuran panel; lembar standar 2,98 m²)`;
   const mName = MONTHS_ID[Number(r.date.slice(5, 7)) - 1]!;
   const year = r.date.slice(0, 4);
 
@@ -570,6 +625,21 @@ export async function buildDailyWorkbook(r: DailyReport): Promise<Buffer> {
   [2, 3, 4, 5].forEach((i) => (tot.getCell(i).numFmt = M2));
   tot.getCell(6).numFmt = "+0%;-0%;0%";
   band(tot, LIGHT);
+  if (r.productLines.length) {
+    at += 2;
+    at = table(
+      ws,
+      at,
+      [{ h: "Product line", w: 52 }, { h: "DO hari ini", w: 10, fmt: M2 }, { h: "Lembar hari ini", w: 12, fmt: M2 }, { h: "m² hari ini", w: 14, fmt: M2 },
+       { h: `Lembar ${mName}`, w: 16, fmt: M2 }, { h: `m² ${mName}`, w: 10, fmt: M2 }],
+      r.productLines.map((x) => [x.line, x.today.dos, x.today.lembar, x.today.m2, x.mtd.lembar, x.mtd.m2]),
+    );
+    const pt = ws.getRow(at);
+    const sum = (f: (x: ProductLine) => number) => r2(r.productLines.reduce((a, x) => a + f(x), 0));
+    pt.values = ["Total", null, sum((x) => x.today.lembar), sum((x) => x.today.m2), sum((x) => x.mtd.lembar), sum((x) => x.mtd.m2)];
+    [3, 4, 5, 6].forEach((i) => (pt.getCell(i).numFmt = M2));
+    band(pt, LIGHT);
+  }
   if (r.coverageFrom && r.coverageFrom > `${year}-01-01`) {
     ws.getCell(at + 2, 1).value = `Catatan: data DO tersedia sejak ${r.coverageFrom}; YTD dan pembanding tahun lalu belum lengkap sampai riwayat diisi.`;
     ws.getCell(at + 2, 1).font = { italic: true, color: { argb: "FFB42318" } };
@@ -603,85 +673,6 @@ export async function buildDailyWorkbook(r: DailyReport): Promise<Buffer> {
   band(ps.getRow(5 + psRows.length - 1), LIGHT);
   ps.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: 9 } };
 
-  // 3 · DO Hari Ini
-  const dw = wb.addWorksheet("DO Hari Ini", { views: [{ state: "frozen", ySplit: 4, showGridLines: false }] });
-  title(dw, `DO bertanggal ${longDateId(r.date)} · ${r.today.dos} DO`, sub, 10);
-  const dEnd = table(
-    dw,
-    4,
-    [
-      { h: "No", w: 5 }, { h: "Nomor DO", w: 20 }, { h: "No SO", w: 18 }, { h: "Customer", w: 34 }, { h: "Sales", w: 18 },
-      { h: "Tim", w: 14 }, { h: "Cara kirim", w: 11 }, { h: "Lembar", w: 9, fmt: M2 }, { h: "m²", w: 10, fmt: "#,##0.00" }, { h: "Status gerbang", w: 24 },
-    ],
-    r.dos.map((d, i) => [i + 1, d.no_sj, d.so_no ?? "", d.customer, d.sales, d.tim, d.cara_kirim, d.lembar, d.m2, d.gate]),
-  );
-  const dt = dw.getRow(dEnd);
-  dt.values = ["", "Total", "", "", "", "", "", r.today.lembar, r.today.m2, ""];
-  dt.getCell(8).numFmt = M2;
-  dt.getCell(9).numFmt = "#,##0.00";
-  band(dt, LIGHT);
-  dw.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: 10 } };
-
-  // 4 · Antrian DO
-  if (r.queue) {
-    const qw = wb.addWorksheet("Antrian DO", { views: [{ state: "frozen", ySplit: 4, showGridLines: false }] });
-    title(qw, `Belum keluar gerbang s.d. ${longDateId(r.date)} · ${r.queue.total} DO (terlama di atas)`, sub, 9);
-    const qEnd = table(
-      qw,
-      4,
-      [
-        { h: "Nomor DO", w: 20 }, { h: "Tanggal DO", w: 12 }, { h: "Umur (hari)", w: 10 }, { h: "Customer", w: 34 }, { h: "Sales", w: 18 },
-        { h: "Status", w: 18 }, { h: "Supir / cara", w: 18 }, { h: "m²", w: 10, fmt: "#,##0.00" }, { h: "Catatan", w: 30 },
-      ],
-      r.queue.items.map((q) => [q.no_sj, q.sj_date ?? "", q.age_days, q.customer, q.sales, q.status, q.driver, q.m2, q.note]),
-    );
-    for (let i = 5; i < qEnd; i++) {
-      const age = Number(qw.getRow(i).getCell(3).value ?? 0);
-      if (age >= 2) qw.getRow(i).getCell(3).font = { bold: true, color: { argb: "FFB42318" } };
-    }
-  }
-
-  // 5 · Rekap tahun: tim → sales → customer × bulan, and the report month by week
-  const mw = wb.addWorksheet(`Rekap ${year}`, { views: [{ state: "frozen", xSplit: 3, ySplit: 4, showGridLines: false }] });
-  const monthCount = Number(r.date.slice(5, 7));
-  const cols = [
-    { h: "Tim", w: 16 }, { h: "Sales", w: 20 }, { h: "Customer", w: 34 },
-    ...MON3.slice(0, monthCount).map((m) => ({ h: `${m} m²`, w: 10, fmt: M2 })),
-    ...[1, 2, 3, 4, 5].map((w) => ({ h: `${MON3[monthCount - 1]} W${w}`, w: 9, fmt: M2 })),
-    { h: `Total ${year} m²`, w: 12, fmt: M2 },
-  ];
-  title(mw, `Rekap DO ${year} per sales & customer (m²) · s.d. ${longDateId(r.date)}`, `${sub} · W1 = tgl 1–7, W2 = 8–14, W3 = 15–21, W4 = 22–28, W5 = 29–31`, cols.length);
-  const mrows: (string | number | null)[][] = [];
-  const bands: { idx: number; argb: string }[] = [];
-  const line = (a: string, b: string, c: string, months: number[], weeks: number[], total: number) =>
-    [a, b, c, ...months.slice(0, monthCount).map((v) => (v ? v : null)), ...weeks.map((v) => (v ? v : null)), total];
-  const add = (xs: MatrixRow[]) => ({
-    months: Array.from({ length: 12 }, (_, i) => r2(xs.reduce((s, x) => s + (x.months[i] ?? 0), 0))),
-    weeks: Array.from({ length: 5 }, (_, i) => r2(xs.reduce((s, x) => s + (x.weeks[i] ?? 0), 0))),
-    total: r2(xs.reduce((s, x) => s + x.total, 0)),
-  });
-  const timNames = [...new Set(r.matrix.map((m) => m.tim))];
-  for (const tim of timNames) {
-    const inTim = r.matrix.filter((m) => m.tim === tim);
-    for (const sName of [...new Set(inTim.map((m) => m.sales))]) {
-      const xs = inTim.filter((m) => m.sales === sName);
-      for (const m of xs) mrows.push(line(m.tim, m.sales, m.customer, m.months, m.weeks, m.total));
-      const t = add(xs);
-      bands.push({ idx: mrows.length, argb: SUB });
-      mrows.push(line(tim, `Subtotal ${sName}`, `${xs.length} customer`, t.months, t.weeks, t.total));
-    }
-    const t = add(inTim);
-    bands.push({ idx: mrows.length, argb: LIGHT });
-    mrows.push(line(`Subtotal tim ${tim}`, "", "", t.months, t.weeks, t.total));
-  }
-  const g = add(r.matrix);
-  bands.push({ idx: mrows.length, argb: "FFD6E0EC" });
-  mrows.push(line("TOTAL", "", "", g.months, g.weeks, g.total));
-  table(mw, 4, cols, mrows);
-  for (const b of bands) band(mw.getRow(5 + b.idx), b.argb);
-  mw.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: cols.length } };
-
-  wb.worksheets.forEach((w) => printable(w, w.name !== "Ringkasan"));
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
