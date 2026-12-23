@@ -100,7 +100,15 @@ type Sender struct {
 	now    func() time.Time
 	sleep  func(context.Context, time.Duration) bool
 	wake   chan struct{}
+	// cuttable: the last wait may end early when something is enqueued (idle,
+	// or held by the hourly cap, which a priority message may pass).
+	cuttable bool
 }
+
+// PriorityPassesHourlyCap: messages of this priority or higher (internal
+// reports, a few a day) are not held by the hourly cap. They still count
+// toward both caps, and the daily cap holds everything.
+const PriorityPassesHourlyCap = 5
 
 func NewSender(cfg SenderConfig, store Store, wa WA, n Notifier) *Sender {
 	return &Sender{
@@ -135,16 +143,18 @@ func (s *Sender) Wake() {
 
 var wib = time.FixedZone("WIB", 7*3600)
 
-// capWait is how long to wait before another send is allowed (0 = now).
-func (s *Sender) capWait(ctx context.Context) (time.Duration, error) {
+// capWait is how long to wait before another send is allowed (0 = now), and
+// whether only the hourly cap is holding sends back.
+func (s *Sender) capWait(ctx context.Context) (time.Duration, bool, error) {
 	now := s.now()
+	var hourly time.Duration
 	if s.cfg.HourlyCap > 0 {
 		n, err := s.store.SentSince(ctx, now.Add(-time.Hour))
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if n >= s.cfg.HourlyCap {
-			return 5 * time.Minute, nil
+			hourly = 5 * time.Minute
 		}
 	}
 	if s.cfg.DailyCap > 0 {
@@ -152,13 +162,13 @@ func (s *Sender) capWait(ctx context.Context) (time.Duration, error) {
 		dayStart := time.Date(w.Year(), w.Month(), w.Day(), 0, 0, 0, 0, wib)
 		n, err := s.store.SentSince(ctx, dayStart)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if n >= s.cfg.DailyCap {
-			return dayStart.Add(24 * time.Hour).Sub(now), nil
+			return dayStart.Add(24 * time.Hour).Sub(now), false, nil
 		}
 	}
-	return 0, nil
+	return hourly, hourly > 0, nil
 }
 
 func (s *Sender) gap() time.Duration {
@@ -171,14 +181,22 @@ func (s *Sender) gap() time.Duration {
 // Step sends at most one message. It returns how long to wait before the next
 // step, and whether a message was attempted.
 func (s *Sender) Step(ctx context.Context) (time.Duration, bool) {
+	s.cuttable = false
 	if !s.wa.Connected() || !s.wa.LoggedIn() {
 		return 10 * time.Second, false
 	}
-	if wait, err := s.capWait(ctx); err != nil {
+	minPriority := 0
+	wait, hourlyOnly, err := s.capWait(ctx)
+	if err != nil {
 		log.Printf("cap check failed: %v", err)
 		return 30 * time.Second, false
-	} else if wait > 0 {
-		return wait, false
+	}
+	if wait > 0 {
+		if !hourlyOnly {
+			return wait, false
+		}
+		// The hourly cap holds routine notices; a priority message may still go.
+		minPriority = PriorityPassesHourlyCap
 	}
 	if s.cfg.MaxAge > 0 {
 		if n, err := s.store.Expire(ctx, s.now().Add(-s.cfg.MaxAge)); err != nil {
@@ -187,12 +205,18 @@ func (s *Sender) Step(ctx context.Context) (time.Duration, bool) {
 			log.Printf("expired %d queued message(s) older than %s: not sent", n, s.cfg.MaxAge)
 		}
 	}
-	it, err := s.store.Next(ctx)
+	it, err := s.store.Next(ctx, minPriority)
 	if err != nil {
 		log.Printf("outbox read failed: %v", err)
 		return 30 * time.Second, false
 	}
 	if it == nil {
+		// Nothing to send now. An enqueue may end this wait early: a new message
+		// when idle, or a priority one while the hourly cap holds the rest.
+		s.cuttable = true
+		if minPriority > 0 {
+			return wait, false
+		}
 		return s.cfg.Idle, false
 	}
 
@@ -258,8 +282,8 @@ func (s *Sender) Run(ctx context.Context) {
 			t.Stop()
 			return
 		case <-s.wake:
-			// Only cut an IDLE wait short; pacing gaps are always honoured.
-			if wait != s.cfg.Idle {
+			// Only cut an idle or cap-held wait short; pacing gaps are always honoured.
+			if !s.cuttable {
 				select {
 				case <-ctx.Done():
 					t.Stop()

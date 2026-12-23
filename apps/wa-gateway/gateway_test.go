@@ -435,19 +435,19 @@ func TestPGStore(t *testing.T) {
 	if created || b.MessageID != "m1" {
 		t.Fatalf("dedupe: %+v", b)
 	}
-	it, _ := st.Next(ctx)
+	it, _ := st.Next(ctx, 0)
 	if it == nil || it.Key != "k1" || it.Attempts != 1 || it.Status != "sending" {
 		t.Fatalf("next: %+v", it)
 	}
-	if again, _ := st.Next(ctx); again != nil {
+	if again, _ := st.Next(ctx, 0); again != nil {
 		t.Fatal("a claimed item must not be handed out twice")
 	}
 	_ = st.Recover(ctx)              // crash mid-send → back in the queue
 	time.Sleep(2 * time.Millisecond) // created_at after k1, so k1 is still first in line
 	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "k2", MessageID: "m3", ToPN: "+6281234567890", Body: "", MediaMime: "image/png", Media: tinyPNG})
-	it, _ = st.Next(ctx)
+	it, _ = st.Next(ctx, 0)
 	_ = st.MarkSent(ctx, it.Key, time.Now())
-	img, _ := st.Next(ctx)
+	img, _ := st.Next(ctx, 0)
 	if img == nil || img.Key != "k2" || img.MediaMime != "image/png" || !bytes.Equal(img.Media, tinyPNG) {
 		t.Fatalf("image round trip: %+v", img)
 	}
@@ -687,5 +687,36 @@ func TestPriorityGoesFirstWithinTheQueue(t *testing.T) {
 	}
 	if it := st.Get("p1"); it.Priority != 9 {
 		t.Fatalf("priority clamped to 9, got %d", it.Priority)
+	}
+}
+
+func TestPriorityPassesTheHourlyCapButNotTheDailyCap(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemStore()
+	wa := &fakeWA{connected: true, loggedIn: true}
+	now := time.Now()
+	for i := 0; i < 3; i++ { // the hour is full
+		k := fmt.Sprintf("old%d", i)
+		_, _, _ = st.Enqueue(ctx, OutboxItem{Key: k, MessageID: k, ToPN: "+6281234567890", Body: "x"})
+		_, _ = st.Next(ctx, 0)
+		_ = st.MarkSent(ctx, k, now.Add(-10*time.Minute))
+	}
+	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "notice", MessageID: "m1", ToPN: "+6281234567890", Body: "notice"})
+	s := newSender(wa, st, &recNotifier{}, SenderConfig{Idle: time.Second, MaxAttempts: 3, HourlyCap: 3, DailyCap: 100})
+	if wait, sent := s.Step(ctx); sent || wait != 5*time.Minute || !s.cuttable {
+		t.Fatalf("a routine notice waits out the hourly cap: wait %v sent %v cuttable %v", wait, sent, s.cuttable)
+	}
+	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "report", MessageID: "m2", ToPN: "+6281234567890", Body: "laporan", Priority: PriorityPassesHourlyCap})
+	if _, sent := s.Step(ctx); !sent || len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "laporan") {
+		t.Fatalf("the report passes the hourly cap: sent %v", wa.sent)
+	}
+	if it := st.Get("notice"); it.Status != "queued" {
+		t.Fatalf("the notice still waits: %s", it.Status)
+	}
+	// The daily cap holds everything, priority or not.
+	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "report2", MessageID: "m3", ToPN: "+6281234567890", Body: "laporan 2", Priority: 9})
+	s2 := newSender(wa, st, &recNotifier{}, SenderConfig{Idle: time.Second, MaxAttempts: 3, HourlyCap: 100, DailyCap: 3})
+	if _, sent := s2.Step(ctx); sent {
+		t.Fatal("the daily cap must hold a priority message too")
 	}
 }

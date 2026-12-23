@@ -34,8 +34,9 @@ type Store interface {
 	// Enqueue inserts a new item, or returns the existing one for a known key
 	// (created=false). The caller's MessageID is used only on insert.
 	Enqueue(ctx context.Context, it OutboxItem) (stored OutboxItem, created bool, err error)
-	// Next claims the oldest queued item (status → sending), or nil.
-	Next(ctx context.Context) (*OutboxItem, error)
+	// Next claims the queued item to send now (status → sending): the highest
+	// priority, oldest first within it, of priority at least minPriority; or nil.
+	Next(ctx context.Context, minPriority int) (*OutboxItem, error)
 	// Expire fails queued items created before t ("expired"): a message that
 	// waited out a long outage is stale and must not go out late.
 	Expire(ctx context.Context, before time.Time) (int64, error)
@@ -121,13 +122,13 @@ func (s *PGStore) Enqueue(ctx context.Context, it OutboxItem) (OutboxItem, bool,
 	return *got, false, nil
 }
 
-func (s *PGStore) Next(ctx context.Context) (*OutboxItem, error) {
+func (s *PGStore) Next(ctx context.Context, minPriority int) (*OutboxItem, error) {
 	it, err := scanItem(s.db.QueryRowContext(ctx, `
 		update wa_outbox set status = 'sending', attempts = attempts + 1
 		 where idempotency_key = (
-		   select idempotency_key from wa_outbox where status = 'queued'
+		   select idempotency_key from wa_outbox where status = 'queued' and priority >= $1
 		    order by priority desc, created_at limit 1 for update skip locked)
-		returning `+itemCols))
+		returning `+itemCols, minPriority))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -205,12 +206,12 @@ func (m *MemStore) Enqueue(_ context.Context, it OutboxItem) (OutboxItem, bool, 
 	return it, true, nil
 }
 
-func (m *MemStore) Next(_ context.Context) (*OutboxItem, error) {
+func (m *MemStore) Next(_ context.Context, minPriority int) (*OutboxItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var pick *OutboxItem
 	for _, k := range m.order { // oldest first within a priority
-		if it := m.items[k]; it.Status == "queued" && (pick == nil || it.Priority > pick.Priority) {
+		if it := m.items[k]; it.Status == "queued" && it.Priority >= minPriority && (pick == nil || it.Priority > pick.Priority) {
 			pick = it
 		}
 	}
