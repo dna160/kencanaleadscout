@@ -124,6 +124,7 @@ func main() {
 		DailyCap:    envInt("WA_DAILY_CAP", 200),
 		MaxAttempts: 3,
 		Idle:        5 * time.Second,
+		MaxAge:      time.Duration(envInt("WA_QUEUE_MAX_AGE_H", 24)) * time.Hour,
 	}, store, wa, notifier)
 	go sender.Run(ctx)
 

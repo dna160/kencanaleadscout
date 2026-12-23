@@ -139,6 +139,7 @@ export async function laporanDoRoutes(app: FastifyInstance): Promise<void> {
     if (errors.length) return reply.code(400).send({ error: errors[0] });
     const date = b.date && ISO.test(b.date) ? b.date : wibDate(new Date());
     const { outcome } = await sendDailyReport({ db, sender }, { date, to, trigger: to?.length ? "tes" : "manual" });
+    req.log.info({ trigger: outcome.trigger, via: settings.via, sent: outcome.sent.length, failed: outcome.failed }, "laporan DO harian: kirim");
     if (!to?.length) await recordManualSend(db, outcome, wibDate(new Date()));
     return { outcome };
   });

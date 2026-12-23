@@ -393,6 +393,18 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(bad.outcome.failed[0]!.error).toContain("Gateway Kabar Pesanan");
   });
 
+  it("the Kabar Pesanan sender refuses up front while the number is not linked (nothing is queued)", async () => {
+    const msgs: OutboundMessage[] = [];
+    const gw = new job.GatewayReportSender({
+      async send(m: OutboundMessage): Promise<SendResult> { msgs.push(m); return { status: "queued", providerMessageId: "x", error: null }; },
+      async health() { return { connected: false, detail: "Gateway hidup tetapi nomor belum tertaut." }; },
+    });
+    const { outcome } = await job.sendDailyReport({ db, sender: gw, now: new Date(`${D}T11:00:00Z`) }, { trigger: "tes", to: ["+6282222222222"] });
+    expect(outcome.sent).toEqual([]);
+    expect(outcome.failed[0]!.error).toContain("belum tertaut");
+    expect(msgs).toEqual([]);
+  });
+
   it("the gateway channel sends a document as document_b64 + file_name", async () => {
     const bodies: any[] = [];
     const ch = new GatewayChannel("http://gw", "s", async (_u, init) => {

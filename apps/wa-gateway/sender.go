@@ -86,6 +86,10 @@ type SenderConfig struct {
 	DailyCap       int
 	MaxAttempts    int
 	Idle           time.Duration // poll interval when nothing is queued
+	// MaxAge: a queued message older than this is failed as "expired" instead
+	// of going out late (after a long disconnect or before the number was
+	// linked). 0 keeps everything.
+	MaxAge time.Duration
 }
 
 type Sender struct {
@@ -176,6 +180,13 @@ func (s *Sender) Step(ctx context.Context) (time.Duration, bool) {
 	} else if wait > 0 {
 		return wait, false
 	}
+	if s.cfg.MaxAge > 0 {
+		if n, err := s.store.Expire(ctx, s.now().Add(-s.cfg.MaxAge)); err != nil {
+			log.Printf("outbox expiry failed: %v", err)
+		} else if n > 0 {
+			log.Printf("expired %d queued message(s) older than %s: not sent", n, s.cfg.MaxAge)
+		}
+	}
 	it, err := s.store.Next(ctx)
 	if err != nil {
 		log.Printf("outbox read failed: %v", err)
@@ -203,6 +214,21 @@ func (s *Sender) Step(ctx context.Context) (time.Duration, bool) {
 	}
 	_ = s.wa.Typing(ctx, it.ToPN, false)
 
+	// Every attempt is logged (number masked), so a send that WhatsApp refuses is visible.
+	kind := "text"
+	switch {
+	case it.MediaMime == VCardMime:
+		kind = "contact"
+	case it.FileName != "":
+		kind = "document"
+	case len(it.Media) > 0:
+		kind = "image"
+	}
+	if err == nil {
+		log.Printf("sent %s to %s (key %s, attempt %d)", kind, maskPN(it.ToPN), shortKey(it.Key), it.Attempts)
+	} else {
+		log.Printf("send %s to %s failed (key %s, attempt %d/%d): %v", kind, maskPN(it.ToPN), shortKey(it.Key), it.Attempts, s.cfg.MaxAttempts, err)
+	}
 	switch {
 	case err == nil:
 		_ = s.store.MarkSent(ctx, it.Key, s.now())
@@ -245,4 +271,19 @@ func (s *Sender) Run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// maskPN keeps a number recognisable in logs without printing it whole.
+func maskPN(pn string) string {
+	if isGroupJID(pn) || len(pn) < 8 {
+		return pn
+	}
+	return pn[:5] + "…" + pn[len(pn)-4:]
+}
+
+func shortKey(k string) string {
+	if len(k) > 40 {
+		return k[:40] + "…"
+	}
+	return k
 }

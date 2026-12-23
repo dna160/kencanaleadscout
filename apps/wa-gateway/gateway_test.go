@@ -639,3 +639,29 @@ func TestSenderSendsDocumentsAsDocuments(t *testing.T) {
 		t.Fatalf("sent %v, want %s", wa.sent, want)
 	}
 }
+
+func TestSenderExpiresStaleQueuedMessages(t *testing.T) {
+	st := NewMemStore()
+	wa := &fakeWA{connected: true, loggedIn: true}
+	_, _, _ = st.Enqueue(context.Background(), OutboxItem{Key: "old", MessageID: "m0", ToPN: "+6281234567890", Body: "kemarin"})
+	_, _, _ = st.Enqueue(context.Background(), OutboxItem{Key: "new", MessageID: "m1", ToPN: "+6281234567890", Body: "sekarang"})
+	st.mu.Lock()
+	st.items["old"].CreatedAt = time.Now().Add(-25 * time.Hour)
+	st.mu.Unlock()
+	newSender(wa, st, &recNotifier{}, SenderConfig{Idle: time.Second, MaxAttempts: 3, MaxAge: 24 * time.Hour}).Step(context.Background())
+	if it := st.Get("old"); it.Status != "failed" || it.Error != "expired" {
+		t.Fatalf("stale item: %+v", it)
+	}
+	if len(wa.sent) != 1 || !strings.Contains(wa.sent[0], "sekarang") {
+		t.Fatalf("sent %v, want only the fresh message", wa.sent)
+	}
+}
+
+func TestMaskPN(t *testing.T) {
+	if got := maskPN("+6282166920588"); got != "+6282…0588" {
+		t.Fatalf("maskPN: %q", got)
+	}
+	if got := maskPN("120363012345678901@g.us"); got != "120363012345678901@g.us" {
+		t.Fatalf("group kept: %q", got)
+	}
+}

@@ -88,7 +88,14 @@ export async function readReportSettings(db: AnySql): Promise<ReportSettings> {
  */
 export class GatewayReportSender implements Sender {
   readonly paces = true;
-  constructor(private readonly ch: { send(msg: OutboundMessage): Promise<SendResult> }) {}
+  constructor(private readonly ch: { send(msg: OutboundMessage): Promise<SendResult>; health?(): Promise<{ connected: boolean; detail: string }> }) {}
+
+  /** Refuses up front while the number is not linked, instead of queueing a report that would go out stale. */
+  async ready(): Promise<string | null> {
+    if (!this.ch.health) return null;
+    const h = await this.ch.health();
+    return h.connected ? null : `Nomor Kabar Pesanan belum siap: ${h.detail}`;
+  }
 
   private static to(chat: string): string {
     return chat.endsWith("@g.us") || chat.startsWith("+") ? chat : `+${chat}`;
@@ -139,6 +146,8 @@ export function wibClock(now: Date): string {
 export interface Sender {
   /** True when the sender queues and paces itself (the Kabar Pesanan gateway). */
   readonly paces?: boolean;
+  /** Null when it can send now, else why not. */
+  ready?(): Promise<string | null>;
   sendText(account: string | null, chat: string, text: string, clientId?: string): Promise<unknown>;
   sendDocument(account: string | null, chat: string, file: Buffer, fileName: string, caption?: string, clientId?: string): Promise<unknown>;
 }
@@ -182,6 +191,11 @@ export async function sendDailyReport(
   }
   if (!recipients.length) {
     outcome.failed.push({ to: "-", error: "Belum ada penerima. Isi grup atau nomor di Konfigurasi." });
+    return { report, outcome };
+  }
+  const notReady = sender.ready ? await sender.ready() : null;
+  if (notReady) {
+    outcome.failed.push({ to: "-", error: notReady });
     return { report, outcome };
   }
   const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));

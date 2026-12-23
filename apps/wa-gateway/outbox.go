@@ -33,6 +33,9 @@ type Store interface {
 	Enqueue(ctx context.Context, it OutboxItem) (stored OutboxItem, created bool, err error)
 	// Next claims the oldest queued item (status → sending), or nil.
 	Next(ctx context.Context) (*OutboxItem, error)
+	// Expire fails queued items created before t ("expired"): a message that
+	// waited out a long outage is stale and must not go out late.
+	Expire(ctx context.Context, before time.Time) (int64, error)
 	MarkSent(ctx context.Context, key string, at time.Time) error
 	// MarkRetry puts an item back in the queue with an error note.
 	MarkRetry(ctx context.Context, key string, errMsg string) error
@@ -125,6 +128,14 @@ func (s *PGStore) Next(ctx context.Context) (*OutboxItem, error) {
 		return nil, nil
 	}
 	return it, err
+}
+
+func (s *PGStore) Expire(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `update wa_outbox set status = 'failed', error = 'expired' where status = 'queued' and created_at < $1`, before)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *PGStore) MarkSent(ctx context.Context, key string, at time.Time) error {
@@ -245,6 +256,18 @@ func (m *MemStore) QueueDepth(_ context.Context) (int, error) {
 	return n, nil
 }
 func (m *MemStore) Purge(_ context.Context, _ time.Time) (int64, error) { return 0, nil }
+func (m *MemStore) Expire(_ context.Context, before time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for _, it := range m.items {
+		if it.Status == "queued" && it.CreatedAt.Before(before) {
+			it.Status, it.Error = "failed", "expired"
+			n++
+		}
+	}
+	return n, nil
+}
 func (m *MemStore) Recover(_ context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
