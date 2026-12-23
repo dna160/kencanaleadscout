@@ -101,8 +101,11 @@ export class GatewayReportSender implements Sender {
     return chat.endsWith("@g.us") || chat.startsWith("+") ? chat : `+${chat}`;
   }
 
+  /** The report goes ahead of routine notices in the gateway's queue (it still counts toward its caps). */
+  static readonly PRIORITY = 5;
+
   private async push(msg: OutboundMessage): Promise<void> {
-    const r = await this.ch.send(msg);
+    const r = await this.ch.send({ ...msg, priority: GatewayReportSender.PRIORITY });
     if (r.status === "failed") throw new Error(`Gateway Kabar Pesanan: ${r.error ?? "gagal"}`);
   }
 

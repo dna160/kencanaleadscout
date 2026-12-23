@@ -665,3 +665,27 @@ func TestMaskPN(t *testing.T) {
 		t.Fatalf("group kept: %q", got)
 	}
 }
+
+func TestPriorityGoesFirstWithinTheQueue(t *testing.T) {
+	st := NewMemStore()
+	wa := &fakeWA{connected: true, loggedIn: true}
+	ctx := context.Background()
+	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "a", MessageID: "m1", ToPN: "+6281234567890", Body: "notice 1"})
+	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "b", MessageID: "m2", ToPN: "+6281234567890", Body: "notice 2"})
+	_, _, _ = st.Enqueue(ctx, OutboxItem{Key: "r", MessageID: "m3", ToPN: "+6281234567890", Body: "laporan", Priority: 5})
+	s := newSender(wa, st, &recNotifier{}, SenderConfig{Idle: time.Second, MaxAttempts: 3})
+	for i := 0; i < 3; i++ {
+		s.Step(ctx)
+	}
+	if len(wa.sent) != 3 || !strings.Contains(wa.sent[0], "laporan") || !strings.Contains(wa.sent[1], "notice 1") {
+		t.Fatalf("order %v: the report first, then the notices oldest first", wa.sent)
+	}
+	srv := newAPI(wa, st)
+	defer srv.Close()
+	if code, _ := post(t, srv, "/send", map[string]any{"to_pn": "+6281234567890", "text": "x", "idempotency_key": "p1", "priority": 42}, true); code != 200 {
+		t.Fatalf("priority send: %d", code)
+	}
+	if it := st.Get("p1"); it.Priority != 9 {
+		t.Fatalf("priority clamped to 9, got %d", it.Priority)
+	}
+}

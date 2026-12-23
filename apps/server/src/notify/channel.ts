@@ -24,6 +24,8 @@ export interface OutboundMessage {
   media?: { mime: string; dataB64: string };
   /** Optional document (.xlsx or .pdf, e.g. the Laporan DO Harian); `text` is then its caption. */
   document?: { fileName: string; dataB64: string };
+  /** 0–9, higher goes first in the gateway's queue (internal reports); caps still apply. */
+  priority?: number;
 }
 
 export type SendStatus = "stubbed" | "queued" | "sent" | "failed";
@@ -96,6 +98,7 @@ export class GatewayChannel implements Channel {
       idempotency_key: msg.idempotencyKey,
       ...(msg.media ? { image_b64: msg.media.dataB64, mime: msg.media.mime } : {}),
       ...(msg.document ? { document_b64: msg.document.dataB64, file_name: msg.document.fileName } : {}),
+      ...(msg.priority ? { priority: msg.priority } : {}),
     });
   }
 

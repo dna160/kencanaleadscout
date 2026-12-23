@@ -115,6 +115,9 @@ type sendReq struct {
 	// Text becomes its caption.
 	DocumentB64 string `json:"document_b64,omitempty"`
 	FileName    string `json:"file_name,omitempty"`
+	// Optional priority 0–9 (default 0): higher goes out first, e.g. an
+	// internal report ahead of routine notices. Caps still apply.
+	Priority int `json:"priority,omitempty"`
 	// Optional contact card (PRD §21.4), sent on its own; text is ignored.
 	Contact *struct {
 		Name  string `json:"name"`
@@ -188,7 +191,7 @@ func (a *API) send(w http.ResponseWriter, r *http.Request) {
 	}
 	it, created, err := a.Store.Enqueue(r.Context(), OutboxItem{
 		Key: req.IdempotencyKey, MessageID: a.WA.NewMessageID(), ToPN: req.ToPN, Body: req.Text,
-		MediaMime: req.Mime, Media: media, FileName: fileName,
+		MediaMime: req.Mime, Media: media, FileName: fileName, Priority: min(max(req.Priority, 0), 9),
 	})
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "outbox unavailable"})

@@ -20,6 +20,9 @@ type OutboxItem struct {
 	MediaMime string // set when the item is an image, a contact card or a document; Body is then its caption
 	Media     []byte
 	FileName  string // set when the item is a document
+	// Priority: higher goes first (internal reports ahead of routine notices);
+	// every send still counts toward the hourly and daily caps.
+	Priority  int
 	Status    string // queued | sending | sent | failed
 	Attempts  int
 	Error     string
@@ -69,6 +72,7 @@ func NewPGStore(ctx context.Context, db *sql.DB) (*PGStore, error) {
 		alter table wa_outbox add column if not exists media_mime text;
 		alter table wa_outbox add column if not exists media bytea;
 		alter table wa_outbox add column if not exists file_name text;
+		alter table wa_outbox add column if not exists priority int not null default 0;
 		create index if not exists wa_outbox_queue_idx on wa_outbox (created_at) where status in ('queued', 'sending');
 		create index if not exists wa_outbox_sent_idx on wa_outbox (sent_at);
 	`)
@@ -99,10 +103,10 @@ const itemCols = `idempotency_key, message_id, to_pn, body, status, attempts, er
 
 func (s *PGStore) Enqueue(ctx context.Context, it OutboxItem) (OutboxItem, bool, error) {
 	row := s.db.QueryRowContext(ctx, `
-		insert into wa_outbox (idempotency_key, message_id, to_pn, body, media_mime, media, file_name)
-		values ($1, $2, $3, $4, nullif($5, ''), $6, nullif($7, ''))
+		insert into wa_outbox (idempotency_key, message_id, to_pn, body, media_mime, media, file_name, priority)
+		values ($1, $2, $3, $4, nullif($5, ''), $6, nullif($7, ''), $8)
 		on conflict (idempotency_key) do nothing
-		returning `+itemCols, it.Key, it.MessageID, it.ToPN, it.Body, it.MediaMime, it.Media, it.FileName)
+		returning `+itemCols, it.Key, it.MessageID, it.ToPN, it.Body, it.MediaMime, it.Media, it.FileName, it.Priority)
 	got, err := scanItem(row)
 	if err == nil {
 		return *got, true, nil
@@ -122,7 +126,7 @@ func (s *PGStore) Next(ctx context.Context) (*OutboxItem, error) {
 		update wa_outbox set status = 'sending', attempts = attempts + 1
 		 where idempotency_key = (
 		   select idempotency_key from wa_outbox where status = 'queued'
-		    order by created_at limit 1 for update skip locked)
+		    order by priority desc, created_at limit 1 for update skip locked)
 		returning `+itemCols))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -204,15 +208,19 @@ func (m *MemStore) Enqueue(_ context.Context, it OutboxItem) (OutboxItem, bool, 
 func (m *MemStore) Next(_ context.Context) (*OutboxItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, k := range m.order {
-		if it := m.items[k]; it.Status == "queued" {
-			it.Status = "sending"
-			it.Attempts++
-			cp := *it
-			return &cp, nil
+	var pick *OutboxItem
+	for _, k := range m.order { // oldest first within a priority
+		if it := m.items[k]; it.Status == "queued" && (pick == nil || it.Priority > pick.Priority) {
+			pick = it
 		}
 	}
-	return nil, nil
+	if pick == nil {
+		return nil, nil
+	}
+	pick.Status = "sending"
+	pick.Attempts++
+	cp := *pick
+	return &cp, nil
 }
 
 func (m *MemStore) set(key string, f func(*OutboxItem)) error {

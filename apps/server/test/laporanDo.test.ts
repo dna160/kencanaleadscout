@@ -406,6 +406,7 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(msgs[1]!.document?.fileName).toMatch(/\.xlsx$/);
     expect(Buffer.from(msgs[1]!.document!.dataB64, "base64").subarray(0, 2).toString()).toBe("PK");
     expect(new Set(msgs.map((m) => m.idempotencyKey)).size).toBe(4);
+    expect(msgs.every((m) => m.priority === 5)).toBe(true); // ahead of routine notices in the gateway's queue
     refuse = true;
     const bad = await job.sendDailyReport({ db, sender: gw, now: new Date(`${D}T11:00:00Z`) }, { trigger: "tes", to: ["+6282222222222"] });
     expect(bad.outcome.failed[0]).toMatchObject({ to: "+6282222222222" });
@@ -434,6 +435,9 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(r.status).toBe("queued");
     expect(bodies[0]).toMatchObject({ to_pn: "+6281111111111", document_b64: "UEs=", file_name: "a.xlsx" });
     expect(bodies[0].image_b64).toBeUndefined();
+    await ch.send({ to: "+6281111111111", text: "x", idempotencyKey: "k2", priority: 5 });
+    expect(bodies[1].priority).toBe(5);
+    expect(bodies[0].priority).toBeUndefined();
   });
 
   it("first recipients come from LAPORAN_DO_NUMBERS once; a list cleared in Konfigurasi stays cleared", async () => {
