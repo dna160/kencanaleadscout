@@ -191,6 +191,7 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     await db`delete from erp_do_header where id like ${`${P}%`}`;
     await db`delete from kd_do_hist where id like ${`${P}%`}`;
     await db`delete from kd_so_hist where po_no like ${`${P}%`}`;
+    await db`delete from erp_do_line where id like ${`${P}%`}`;
     await db`delete from erp_so_line where id like ${`${P}%`}`;
     await db`delete from erp_so_header where id like ${`${P}%`}`;
     await db`delete from erp_sales where id like ${`${P}%`}`;
@@ -253,9 +254,9 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(r.yesterday.m2).toBe(59.54);
     expect(r.so.dos).toBe(2);
     expect(r.so.m2).toBeCloseTo(100 * 1.22 * 2.44 + 10 * 2.9768, 1);
-    expect(r.mtd.m2).toBeCloseTo(327.45 + 59.54, 2);
-    expect(r.mtd.prevM2).toBeCloseTo(89.3, 2);
-    expect(r.ytd.m2).toBeCloseTo(327.45 + 59.54 + 89.3 + 119.07, 2);
+    expect(r.mtd.m2).toBeCloseTo(130 * 2.9768, 1); // 110 + 20 sheets × a standard sheet
+    expect(r.mtd.prevM2).toBeCloseTo(30 * 2.9768, 1);
+    expect(r.ytd.m2).toBeCloseTo(200 * 2.9768, 1); // 110 + 20 + 30 + 40 history sheets
     expect(r.byTim.map((t) => t.tim).sort()).toEqual(["Project", "Retail"]);
     const deasy = r.bySales.find((s) => s.sales === "Deasy")!;
     expect(deasy).toMatchObject({ tim: "Project", today: 297.68, yesterday: 59.54 });
@@ -305,6 +306,24 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
       expect(out!.failed[0]!.error).toContain("not_on_whatsapp");
     }
     expect(await job.tickDailyReport(at(60))).toBeNull();
+  });
+
+  it("m² comes from the DO lines (panel size, else a standard sheet; accessories none), never the header's total_m2", async () => {
+    await dOrder("ln", "A", D, 999, 1_234_567); // header figures Selaras sends are ignored when lines exist
+    await db`insert into erp_so_line (id, po_no, qty_order, p, l, th_panel, qty_balance, sku_key) values
+               (${`${P}-l-big`}, ${`${P}/SO/A`}, 10, 1500, 4000, 4, 0, 'x'),
+               (${`${P}-l-std`}, ${`${P}/SO/A`}, 10, 0, 0, 4, 0, 'x'),
+               (${`${P}-l-acc`}, ${`${P}/SO/A`}, 10, 0, 0, 0, 0, 'x')`;
+    await db`insert into erp_do_line (id, po_no, so_item_no, sj_id, qty_delivered) values
+               (${`${P}-dl-1`}, ${`${P}/SO/A`}, ${`${P}-l-big`}, ${`${P}-d-ln`}, 2),
+               (${`${P}-dl-2`}, ${`${P}/SO/A`}, ${`${P}-l-std`}, ${`${P}-d-ln`}, 10),
+               (${`${P}-dl-3`}, ${`${P}/SO/A`}, ${`${P}-l-acc`}, ${`${P}-d-ln`}, 5)`;
+    const r = await gatherDailyReport(db, D, new Date(`${D}T11:00:00Z`));
+    const row = r.dos.find((d) => d.no_sj === `${P}/DO/ln`)!;
+    expect(row.lembar).toBe(17); // 2 + 10 + 5
+    expect(row.m2).toBeCloseTo(2 * 6 + 10 * 2.9768, 4); // 1.5 × 4 m panels + standard sheets; accessories no m²
+    // A DO without lines counts its sheets × a standard sheet.
+    expect(r.dos.find((d) => d.no_sj === `${P}/DO/1`)!.m2).toBeCloseTo(100 * 2.9768, 2);
   });
 
   it("a cancelled DO is left out whatever the case of Selaras' flag", async () => {

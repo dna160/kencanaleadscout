@@ -14,7 +14,15 @@
  * Nothing here writes to the mirror, so no order event can fire from it.
  *
  * Output: one .xlsx (Ringkasan, Per Sales, DO Hari Ini, Antrian DO, Rekap {tahun})
- * and one short WhatsApp text. m² is Selaras' own `total_m2` on the DO.
+ * and one short WhatsApp text.
+ *
+ * m² comes from the DO lines, as Kontrol DO counts it: each line's sheets
+ * delivered × the panel's size on its SO line (p × l, mm), or a standard sheet
+ * (1220 × 2440 = 2.9768 m²) for a panel without a size; non-panel lines add
+ * sheets but no m². A DO without lines in the mirror, and every history DO
+ * (headers only), counts total_lembar × 2.9768. Selaras' own header
+ * `total_m2` is not used: its values are not square metres (23 Dec 2026: about
+ * 700 per sheet).
  */
 import ExcelJS from "exceljs";
 import type { Sql } from "../db/client.js";
@@ -134,6 +142,18 @@ const has = async (db: AnySql, table: string): Promise<boolean> => {
   return Boolean(r?.yes);
 };
 
+/** A standard ACP sheet, 1220 × 2440 mm, in m². */
+const SHEET = 2.9768;
+
+/** Sheets and m² per DO from its lines (see the header comment). */
+const DO_LINES_SQL = `
+  select l.sj_id, sum(l.qty_delivered) as lembar, count(*) as n,
+         sum(l.qty_delivered * case when coalesce(sl.p, 0) > 0 and coalesce(sl.l, 0) > 0 then sl.p * sl.l / 1e6
+                                    when coalesce(sl.th_panel, 0) > 0 then ${SHEET} else 0 end) as m2
+    from erp_do_line l left join erp_so_line sl on sl.id = l.so_item_no
+   where l.deleted_at is null
+   group by l.sj_id`;
+
 /**
  * Every live DO the report can see: the mirror, plus history rows the mirror
  * does not hold. One row per DO with its rep and tim resolved.
@@ -141,7 +161,8 @@ const has = async (db: AnySql, table: string): Promise<boolean> => {
 function doAllSql(withHist: boolean, withSoHist: boolean): string {
   const hist = withHist
     ? `union all
-       select h.id, h.so_no, h.no_sj, h.sj_date, h.customer_name_text, h.cara_kirim, h.total_lembar, h.total_m2
+       select h.id, h.so_no, h.no_sj, h.sj_date, h.customer_name_text, h.cara_kirim, h.total_lembar,
+              coalesce(h.total_lembar, 0) * ${SHEET}
          from kd_do_hist h
         where h.deleted_at is null and lower(coalesce(h.cancel_order, '')) <> 'yes'
           and not exists (select 1 from erp_do_header x where x.id = h.id)`
@@ -150,10 +171,13 @@ function doAllSql(withHist: boolean, withSoHist: boolean): string {
     ? `left join kd_so_hist sh on so.po_no is null and sh.po_no = d.so_no`
     : `left join (select null::text as po_no, null::text as sales_name_text, null::text as sales_name_id, null::text as customer_name_text) sh on false`;
   return `
-    with d as (
-      select id, so_no, no_sj, sj_date, customer_name_text, cara_kirim, total_lembar, total_m2
-        from erp_do_header
-       where deleted_at is null and lower(coalesce(cancel_order, '')) <> 'yes'
+    with ln as (${DO_LINES_SQL}),
+    d as (
+      select h.id, h.so_no, h.no_sj, h.sj_date, h.customer_name_text, h.cara_kirim,
+             coalesce(ln.lembar, h.total_lembar) as total_lembar,
+             case when ln.n > 0 then ln.m2 else coalesce(h.total_lembar, 0) * ${SHEET} end as total_m2
+        from erp_do_header h left join ln on ln.sj_id = h.id
+       where h.deleted_at is null and lower(coalesce(h.cancel_order, '')) <> 'yes'
       ${hist}
     )
     select d.id, d.so_no, coalesce(d.no_sj, d.id) as no_sj, d.sj_date,
@@ -234,10 +258,16 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
   let gate: Qty | null = null;
   const exits = new Map<string, string>(); // do_id → "HH:MI"
   if (withDep) {
+    // m² as for the DOs above; a manual DO (Kontrol DO) brings its own sheets and m².
+    const manual = withKd ? `left join kd_manual_do m on x.do_id like 'm:%' and m.id::text = substr(x.do_id, 3)` : `left join (select null::numeric as sheets, null::numeric as m2) m on false`;
     const g = (await db.unsafe(
-      `select x.do_id, to_char(x.departed_at at time zone 'Asia/Jakarta', 'HH24:MI') as at,
-              coalesce(d.total_lembar, 0)::float8 as lembar, coalesce(d.total_m2, 0)::float8 as m2
+      `with ln as (${DO_LINES_SQL})
+       select x.do_id, to_char(x.departed_at at time zone 'Asia/Jakarta', 'HH24:MI') as at,
+              coalesce(m.sheets, ln.lembar, d.total_lembar, 0)::float8 as lembar,
+              coalesce(m.m2, case when ln.n > 0 then ln.m2 end, coalesce(d.total_lembar, 0) * ${SHEET}, 0)::float8 as m2
          from notify_departures x left join erp_do_header d on d.id = x.do_id
+         left join ln on ln.sj_id = x.do_id
+         ${manual}
         where x.undone_at is null and (x.departed_at at time zone 'Asia/Jakarta')::date = $1::date`,
       [date],
     )) as { do_id: string; at: string; lembar: number; m2: number }[];
