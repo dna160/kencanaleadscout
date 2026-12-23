@@ -220,4 +220,46 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
   await db`alter table notify_departures add column if not exists client_ip  text`;
   await db`alter table notify_departures add column if not exists user_agent text`;
   await db`alter table notify_departures add column if not exists device_id  text`;
+  await applyDriverCleanup(db);
+}
+
+/**
+ * D19, the warehouse admin's cleaned driver list (23 Dec 2026): names marked
+ * "Hapus" (typos and duplicates). Applied once, recorded in kd_data_fixes. A
+ * name never used on a plan or trip is deleted; one that was is deactivated,
+ * so history keeps it but the picker no longer offers it.
+ */
+export const DRIVERS_HAPUS_2026_12_23 = ["Ferdiansyah", "Juhandi", "Sasro Picku", "Sasro pickup", "sasro tim"];
+
+export async function applyDriverCleanup(
+  db: Sql,
+  fix = "2026-12-23-drivers-hapus",
+  names: string[] = DRIVERS_HAPUS_2026_12_23,
+): Promise<{ deleted: string[]; deactivated: string[] } | null> {
+  await db`
+    create table if not exists kd_data_fixes (
+      id         text primary key,
+      applied_at timestamptz not null default now(),
+      detail     jsonb
+    )`;
+  const keys = names.map((n) => n.trim().replace(/\s+/g, " ").toLowerCase());
+  return db.begin(async (tx: any) => {
+    const [claimed] = await tx`insert into kd_data_fixes (id) values (${fix}) on conflict (id) do nothing returning id`;
+    if (!claimed) return null;
+    const rows = await tx<{ id: string; name: string; used: boolean }[]>`
+      select d.id::text, d.name,
+             (exists (select 1 from kd_plan p where p.driver_id = d.id) or exists (select 1 from kd_trips t where t.driver_id = d.id)) as used
+        from kd_drivers d
+       where lower(regexp_replace(trim(d.name), '[[:space:]]+', ' ', 'g')) = any(${keys})`;
+    const deleted = rows.filter((r: { used: boolean }) => !r.used).map((r: { name: string }) => r.name);
+    const deactivated = rows.filter((r: { used: boolean }) => r.used).map((r: { name: string }) => r.name);
+    const unused = rows.filter((r: { used: boolean }) => !r.used).map((r: { id: string }) => r.id);
+    const used = rows.filter((r: { used: boolean }) => r.used).map((r: { id: string }) => r.id);
+    if (unused.length) await tx`delete from kd_drivers where id = any(${unused}::bigint[])`;
+    if (used.length) await tx`update kd_drivers set active = false where id = any(${used}::bigint[])`;
+    const detail = { deleted, deactivated, notFound: names.filter((n, i) => !rows.some((r: { name: string }) => r.name.trim().replace(/\s+/g, " ").toLowerCase() === keys[i])) };
+    await tx`update kd_data_fixes set detail = ${tx.json(detail)} where id = ${fix}`;
+    console.info(`[kontrol] driver cleanup ${fix}: ${JSON.stringify(detail)}`);
+    return { deleted, deactivated };
+  });
 }

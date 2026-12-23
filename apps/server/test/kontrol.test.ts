@@ -793,6 +793,26 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     await app.close();
   });
 
+  it("driver cleanup (D19): marked names go once; unused ones are deleted, used ones deactivated; others untouched", async () => {
+    const { applyDriverCleanup } = await import("../src/db/migrateKontrol.js");
+    await plan.ensureDriver(db, `${P} Sasro  Pickup`, null); // typo, never used
+    await plan.ensureDriver(db, `${P} Juhandi`, null); // used on a plan
+    await plan.ensureDriver(db, `${P} Rendi`, null); // kept
+    const o = await seed("dc", today());
+    await save(o.doId, { driver: `${P} Juhandi` });
+    const fix = `test-${P}-${Date.now()}`;
+    const names = [`${P} sasro pickup`, `${P} Juhandi`, `${P} Nobody`];
+    const r = await applyDriverCleanup(db, fix, names);
+    expect(r).toEqual({ deleted: [`${P} Sasro Pickup`], deactivated: [`${P} Juhandi`] }); // matched ignoring case and spacing
+    const left = await db<{ name: string; active: boolean }[]>`select name, active from kd_drivers where name like ${`${P}%`} order by name`;
+    expect(left.map((d) => [d.name, d.active])).toEqual([[`${P} Juhandi`, false], [`${P} Rendi`, true]]);
+    expect((await plan.queue(db, today())).find((q) => q.do_ref === o.doId)?.driver_name).toBe(`${P} Juhandi`); // history kept
+    const [rec] = await db<{ detail: { notFound: string[] } }[]>`select detail from kd_data_fixes where id = ${fix}`;
+    expect(rec!.detail.notFound).toEqual([`${P} Nobody`]);
+    expect(await applyDriverCleanup(db, fix, names)).toBeNull(); // once
+    await db`delete from kd_data_fixes where id = ${fix}`;
+  });
+
   it("queue start date: old untouched DOs (the old Kontrol DO's) leave the queue; touched or newly created ones stay", async () => {
     const old = await seed("q1", plus(-3));
     await db`update erp_do_header set do_created_at = now() - interval '5 days' where id = ${old.doId}`;
