@@ -189,7 +189,7 @@ describe.skipIf(!hasDb)("reply agent over the real schema", async () => {
     await db`delete from erp_sales where id like ${`${P}%`}`;
     await db`
       update notify_settings set reply_agent = true, reply_debounce_s = 90, sales_admin_number = ${ADMIN},
-             escalation_number = ${ESC}, kill_switch = false where id = 1`;
+             escalation_number = ${ESC}, kill_switch = false, live_mode = 'on' where id = 1`;
   }
 
   beforeAll(async () => {
@@ -216,7 +216,7 @@ describe.skipIf(!hasDb)("reply agent over the real schema", async () => {
   afterAll(async () => {
     agent.setClassifierForTests(null);
     await cleanup();
-    await db`update notify_settings set sales_admin_number = null, escalation_number = null where id = 1`;
+    await db`update notify_settings set sales_admin_number = null, escalation_number = null, live_mode = null where id = 1`;
     await unlock();
     await dbmod.closeDatabase();
   });
@@ -328,6 +328,18 @@ describe.skipIf(!hasDb)("reply agent over the real schema", async () => {
     expect(to(ADMIN)).toHaveLength(1);
     expect(to(c.phone).map((m) => Boolean(m.card))).toEqual([false]);
     expect(to(c.phone)[0]!.text).toContain("tim sales kami");
+  });
+
+  it("shadow: the rep gets the burst, the customer gets no notice or card (logged as skipped)", async () => {
+    await db`update notify_settings set live_mode = 'shadow' where id = 1`;
+    next = verdict({ category: "komplain" });
+    const c = await customer("sh1");
+    await say(c.phone, "barangnya lecet");
+    await agent.processReplies(db, ch, later(91));
+    expect(to(REP)).toHaveLength(1);
+    expect(to(c.phone)).toEqual([]);
+    const rows = await db`select mode, status from notify_ledger where to_number = ${c.phone} and milestone = 'auto_reply'`;
+    expect(rows).toEqual([{ mode: "shadow", status: "skipped" }]);
   });
 
   it("agent off in Konfigurasi: replies are forwarded at once, as before", async () => {

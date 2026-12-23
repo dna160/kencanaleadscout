@@ -34,6 +34,7 @@ import { getChannel, type Channel } from "./channel.js";
 import { itemLabel, loadHeader, loadRep, localDisplay } from "./context.js";
 import { formatDateId, TEMPLATE_VERSION } from "./messages.js";
 import { wibDate } from "./rules.js";
+import { customerSendsLive, NOT_LIVE_SKIP } from "./liveGate.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -347,13 +348,13 @@ async function record(
   body: string,
   r: { status: string; providerMessageId: string | null; error: string | null },
   key: string,
-  extra: { mediaId?: string | null; meta?: Record<string, unknown> } = {},
+  extra: { mediaId?: string | null; meta?: Record<string, unknown>; mode?: "live" | "shadow" } = {},
 ): Promise<void> {
   await db`
     insert into notify_ledger (mode, milestone, so_no, recipient_role, to_number, body, channel, status,
                                provider_message_id, error, context_source, idempotency_key, template_version, sent_at,
                                media_id, meta)
-    values ('live', ${milestone}, ${soNo}, ${role}, ${to}, ${body}, ${channel}, ${r.status},
+    values (${extra.mode ?? "live"}, ${milestone}, ${soNo}, ${role}, ${to}, ${body}, ${channel}, ${r.status},
             ${r.providerMessageId}, ${r.error}, 'inbound', ${key}, ${TEMPLATE_VERSION},
             ${SENT.includes(r.status) ? new Date() : null}, ${extra.mediaId ?? null}, ${db.json(extra.meta ?? {})})
   `;
@@ -503,7 +504,13 @@ export async function handleBurst(
     select count(*)::int as n from notify_ledger
      where milestone = 'auto_reply' and to_number = ${phone} and created_at >= ${new Date(now.getTime() - 86_400_000)}`;
   const always = result.category === "komplain" || result.category === "ubah_jadwal";
-  if (c?.consent_state !== "opted_out" && (always || (recent?.n ?? 0) === 0)) {
+  // Only when Kabar Pesanan is live: in shadow or off the customer gets nothing (logged as skipped).
+  const live = await customerSendsLive(db);
+  if (c?.consent_state !== "opted_out" && (always || (recent?.n ?? 0) === 0) && !live) {
+    await record(db, ch.mode, "auto_reply", soNo, "customer", phone, customerNotice(rep?.name ?? null, result.category, null),
+      { status: "skipped", providerMessageId: null, error: NOT_LIVE_SKIP }, `system:auto_reply:${caseId}`, { meta: { case_id: caseId }, mode: "shadow" });
+  }
+  if (live && c?.consent_state !== "opted_out" && (always || (recent?.n ?? 0) === 0)) {
     const card = rep?.phone && rep.name ? { name: rep.name, phone: rep.phone } : null;
     const status = result.category === "status" && soNo ? await statusLines(db, soNo, today) : null;
     const text = customerNotice(card ? card.name : null, result.category, status);

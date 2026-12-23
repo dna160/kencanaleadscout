@@ -21,6 +21,7 @@ import type { Channel } from "./channel.js";
 import { loadHeader, loadRep, localDisplay, rosterSql } from "./context.js";
 import { TEMPLATE_VERSION } from "./messages.js";
 import { agentActive } from "./replyAgent.js";
+import { customerSendsLive, NOT_LIVE_SKIP } from "./liveGate.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -109,6 +110,14 @@ async function recordSend(
   o: { milestone: string; soNo: string | null; role: "customer" | "sales_cc"; to: string; body: string; media?: StoredMedia | null },
 ): Promise<void> {
   const key = `system:${o.milestone}:${o.to}:${randomUUID()}`;
+  if (o.role === "customer" && !(await customerSendsLive(db))) {
+    await db`
+      insert into notify_ledger (mode, milestone, so_no, recipient_role, to_number, body, channel, status,
+                                 error, context_source, idempotency_key, template_version)
+      values ('shadow', ${o.milestone}, ${o.soNo}, ${o.role}, ${o.to}, ${o.body}, ${ch.mode}, 'skipped',
+              ${NOT_LIVE_SKIP}, 'inbound', ${key}, ${TEMPLATE_VERSION})`;
+    return;
+  }
   const r = await ch.send({
     to: o.to,
     text: o.body,

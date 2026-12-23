@@ -75,6 +75,8 @@ describe.skipIf(!hasDb)("gateway callbacks over the real schema", async () => {
   const { runOrderMigrations } = await import("../src/db/migrateOrders.js");
   const { runNotifyMigrations } = await import("../src/db/migrateNotify.js");
 
+  const { lockNotifySettings } = await import("./helpers/settingsLock.js");
+  let unlock: () => Promise<void> = async () => undefined;
   let db: NonNullable<ReturnType<typeof dbmod.getSql>>;
   const sent: { to: string; text: string; media?: { mime: string; dataB64: string } }[] = [];
   const ch = {
@@ -107,6 +109,7 @@ describe.skipIf(!hasDb)("gateway callbacks over the real schema", async () => {
     const s = dbmod.getSql();
     if (!s) throw new Error("DATABASE_URL is set but getSql() returned null");
     db = s;
+    unlock = await lockNotifySettings();
     await runErpStockMigrations(db);
     await runOrderMigrations(db);
     await runNotifyMigrations(db);
@@ -117,6 +120,8 @@ describe.skipIf(!hasDb)("gateway callbacks over the real schema", async () => {
   beforeEach(async () => {
     sent.length = 0;
     await cleanup();
+    // These describe the live behaviour; the shadow tests below switch it back.
+    await db`update notify_settings set live_mode = 'on' where id = 1`;
     await db`insert into notify_sales_contacts (erp_sales_id, sales_name, phone_e164) values (${`${P}-rep`}, ${"Free Antony"}, ${REP})`;
     await db`
       insert into erp_so_header (id, po_no, so_number, customer_name_text, sales_name_id, sales_name_text, kontak_penerima)
@@ -125,6 +130,8 @@ describe.skipIf(!hasDb)("gateway callbacks over the real schema", async () => {
   });
   afterAll(async () => {
     await cleanup();
+    await db`update notify_settings set live_mode = null where id = 1`;
+    await unlock();
     channel.setChannelForTests(null);
     await dbmod.closeDatabase();
   });
@@ -194,6 +201,18 @@ describe.skipIf(!hasDb)("gateway callbacks over the real schema", async () => {
     const [row] = await db`select meta from notify_ledger where mode = 'shadow' and to_number = ${REP}`;
     expect((row!.meta as { grade: unknown }).grade).toMatchObject({ verdict: "salah", note: "tanggal kirim keliru" });
     expect(sent).toEqual([]); // no ack spam to reps
+  });
+
+  it("shadow: a customer's reply still reaches the rep, but the customer gets no automated message (logged as skipped)", async () => {
+    await seedSent({ mode: "live", to: CUST }); // told live earlier; Kabar Pesanan is back in shadow now
+    await db`update notify_settings set live_mode = 'shadow' where id = 1`;
+    const r = (await post({ type: "inbound", message_id: msgId(), from_pn: CUST, text: "sudah sampai mana?" })).json();
+    expect(r).toMatchObject({ action: "forwarded" });
+    expect(sent.map((s) => s.to)).toEqual([REP]);
+    const [skip] = await db`select mode, status, error from notify_ledger where to_number = ${CUST} and milestone = 'auto_reply'`;
+    expect(skip).toMatchObject({ mode: "shadow", status: "skipped" });
+    expect((await post({ type: "inbound", message_id: msgId(), from_pn: CUST, text: "stop" })).json()).toMatchObject({ action: "opted_out" });
+    expect(sent.map((s) => s.to)).toEqual([REP]); // the opt-out is recorded, no acknowledgement goes out
   });
 
   it("a customer reply is forwarded to the SO's rep, with one auto-reply per 24 h", async () => {
