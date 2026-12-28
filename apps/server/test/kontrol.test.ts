@@ -10,7 +10,7 @@ import type { Channel, OutboundMessage, SendResult } from "../src/notify/channel
 import { addDaysIso, formatDateId, outsideJabodetabek, renderCustomerMessage, renderDispatchReminder, sampleContext } from "../src/notify/messages.js";
 import { wibDate } from "../src/notify/rules.js";
 import { doKey, parsePlanSheet, tripOf } from "../src/kontrol/importExcel.js";
-import { holdFromText, parseHold } from "../src/kontrol/plan.js";
+import { holdFromText, parseHold, plausibleM2 } from "../src/kontrol/plan.js";
 import Fastify from "fastify";
 
 describe("§23 wording (pure)", () => {
@@ -79,6 +79,18 @@ describe("§23.14 C1 pending reasons (pure)", () => {
 });
 
 describe("Excel import parsing (pure)", () => {
+  it("three-decimal m² is not read as thousands (1 sheet is 2.977 m², not 2,977)", () => {
+    expect(plausibleM2(1, 2977)).toBeCloseTo(2.977, 3);
+    expect(plausibleM2(5, 14884)).toBeCloseTo(14.884, 3);
+    expect(plausibleM2(320, 953.6)).toBe(953.6);
+    expect(plausibleM2(1000, 2977)).toBe(2977);
+    expect(plausibleM2(null, 2977)).toBe(2977);
+    const ws = XLSX.utils.aoa_to_sheet([["Nama Supir", "No Sales Order", "Nomor DO", "Qty Lembar", "Qty M2"], ["Eka", "", "KP/DO-TO-01122/12/26", "5", "14,884"]]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "S");
+    expect(parsePlanSheet(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer).rows[0]!.m2).toBeCloseTo(14.884, 3);
+  });
+
   it("normalizes DO numbers and trips the way the HO sheet writes them", () => {
     expect(doKey(": KP/DO-GB-14849/12/26 RIT2 Confirm")).toBe("KP/DO-14849/12/26");
     expect(doKey("KP/DO-14849/12/26")).toBe("KP/DO-14849/12/26");
@@ -791,6 +803,22 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     expect((await plan.planLog(db, a.doId)).find((l) => l.to_v === "out")).toMatchObject({ by_name: `${P} Rudi`, source: "gate" });
     expect(other.id).toBeTruthy();
     await app.close();
+  });
+
+  it("manual DOs saved 1,000 times too big are corrected once, with their trip", async () => {
+    const { applyManualM2Fix } = await import("../src/db/migrateKontrol.js");
+    const { doRef } = await plan.addManualDo(db, { noDo: `TS-${P}-m2`, soNo: null, customer: null, phone: null, address: null, items: null, sheets: 5, m2: 14.884, by: BY });
+    await db`update kd_manual_do set m2 = 14884 where id = ${doRef.slice(2)}`; // as the old import saved it
+    await save(doRef);
+    await exit(doRef);
+    const fix = `test-${P}-m2-${Date.now()}`;
+    expect(await applyManualM2Fix(db, fix)).toContain(`TS-${P}-m2`);
+    const [m] = await db<{ m2: number }[]>`select m2::float8 as m2 from kd_manual_do where id = ${doRef.slice(2)}`;
+    expect(m!.m2).toBeCloseTo(14.884, 3);
+    const [t] = await db<{ m2: number }[]>`select t.m2::float8 as m2 from kd_trips t join notify_departures x on x.trip_id = t.id where x.do_id = ${doRef}`;
+    expect(t!.m2).toBeCloseTo(14.884, 2);
+    expect(await applyManualM2Fix(db, fix)).toBeNull();
+    await db`delete from kd_data_fixes where id = ${fix}`;
   });
 
   it("driver cleanup (D19): marked names go once; unused ones are deleted, used ones deactivated; others untouched", async () => {

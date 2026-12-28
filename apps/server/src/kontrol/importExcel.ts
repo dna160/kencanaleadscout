@@ -19,7 +19,7 @@ import * as XLSX from "xlsx";
 import type { Sql } from "../db/client.js";
 import { DispatchError } from "../notify/dispatch.js";
 import { normalizePlate } from "../notify/factory.js";
-import { addManualDo, holdFromText, savePlan, setHold, type PlanMode } from "./plan.js";
+import { addManualDo, holdFromText, plausibleM2, savePlan, setHold, type PlanMode } from "./plan.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnySql = Sql | any;
@@ -166,7 +166,7 @@ export function parsePlanSheet(buffer: Buffer): { columns: Record<string, string
       customer: get("customer") || null,
       address: get("address") || null,
       sheets: num(get("sheets")),
-      m2: num(get("m2")),
+      m2: plausibleM2(num(get("sheets")), num(get("m2"))),
       biaya: num(get("biaya")),
       note: get("note") || null,
       status: get("status") || null,

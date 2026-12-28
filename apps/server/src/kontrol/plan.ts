@@ -398,13 +398,25 @@ export interface ManualInput {
   by: string;
 }
 
+/** More than any panel's m² per sheet (the largest are under 10). */
+export const MAX_M2_PER_SHEET = 20;
+
+/**
+ * m² for a manual DO. "2,977" and "14,884" (three decimals) read as thousands
+ * come out 1,000 times too big; the sheet count tells the two apart.
+ */
+export function plausibleM2(sheets: number | null, m2: number | null): number | null {
+  if (m2 == null || sheets == null || sheets <= 0 || m2 / sheets <= MAX_M2_PER_SHEET) return m2;
+  return m2 / 1000 / sheets <= MAX_M2_PER_SHEET ? m2 / 1000 : m2;
+}
+
 export async function addManualDo(db: AnySql, m: ManualInput): Promise<{ doRef: string }> {
   const no = m.noDo.trim().replace(/^:+\s*/, "").slice(0, 60);
   if (!no) throw new DispatchError("No. DO wajib diisi.");
   const [dup] = await db`select id from kd_manual_do where no_do = ${no} and cancelled_at is null`;
   if (dup) throw new DispatchError(`DO manual ${no} sudah ada.`, 409);
   const sheets = m.sheets != null && Number.isFinite(m.sheets) ? m.sheets : null;
-  const m2 = m.m2 != null && Number.isFinite(m.m2) ? m.m2 : sheets != null ? Math.round(sheets * SHEET_M2 * 100) / 100 : null;
+  const m2 = m.m2 != null && Number.isFinite(m.m2) ? plausibleM2(sheets, m.m2) : sheets != null ? Math.round(sheets * SHEET_M2 * 100) / 100 : null;
   const [r] = await db<{ id: string }[]>`
     insert into kd_manual_do (no_do, so_no, customer, phone, address, items, sheets, m2, created_by)
     values (${no}, ${m.soNo?.trim() || null}, ${m.customer?.trim() || null}, ${m.phone?.trim() || null},

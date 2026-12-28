@@ -94,7 +94,7 @@ export interface BackfillResult {
 
 /**
  * Pulls DO and SO headers created from `from` (default 1 Jan last year) up to
- * the mirror's start. Paged by created_at, the filter the order lane already
+ * today. Paged by created_at, the filter the order lane already
  * relies on, so no new Selaras behaviour is assumed.
  */
 export async function backfillHistory(
@@ -106,9 +106,10 @@ export async function backfillHistory(
   const fetch: Fetch = opts.fetch ?? ((t, o) => fetchRawPage(t, o));
   const limit = opts.pageSize ?? 200;
   const maxPages = opts.maxPages ?? 500;
-  // Stop where the mirror begins (with a week of overlap): newer DOs are already there.
-  const [m] = await db`select to_char(min(sj_date) + 7, 'YYYY-MM-DD') as d from erp_do_header`;
-  const until = opts.until ?? m?.d ?? now.toISOString().slice(0, 10);
+  // Up to today, not to where the mirror seems to begin: its oldest DO can be a
+  // stray (one dated Dec 2025 left Dec 2025 – Sep 2026 out of YTD). Overlap is
+  // harmless: the report reads a history row only when the mirror lacks that DO.
+  const until = opts.until ?? new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
   const res: BackfillResult = { dos: 0, sos: 0, pages: 0, error: null };
   // The ERP reads naive WIB wall-clock digits: send "YYYY-MM-DD 00:00:00" as is.
   const since = formatMirroredDatetime(new Date(`${from}T00:00:00Z`));

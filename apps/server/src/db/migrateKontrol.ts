@@ -221,6 +221,32 @@ export async function runKontrolMigrations(db: Sql): Promise<void> {
   await db`alter table notify_departures add column if not exists user_agent text`;
   await db`alter table notify_departures add column if not exists device_id  text`;
   await applyDriverCleanup(db);
+  await applyManualM2Fix(db);
+}
+
+/**
+ * Manual DOs whose m² an Excel upload read 1,000 times too big ("2,977" as
+ * thousands), and the trips that added them up. Once, recorded in kd_data_fixes.
+ */
+export async function applyManualM2Fix(db: Sql, fix = "2026-12-28-manual-m2"): Promise<string[] | null> {
+  return db.begin(async (tx: any) => {
+    const [claimed] = await tx`insert into kd_data_fixes (id) values (${fix}) on conflict (id) do nothing returning id`;
+    if (!claimed) return null;
+    const rows = await tx`
+      update kd_manual_do set m2 = m2 / 1000
+       where sheets > 0 and m2 / sheets > 20 and m2 / 1000 / sheets <= 20
+      returning id::text, no_do, m2 * 999 as excess`;
+    for (const r of rows) {
+      await tx`
+        update kd_trips t set m2 = greatest(t.m2 - ${r.excess}, 0)
+          from notify_departures x
+         where x.do_id = ${`m:${r.id}`} and x.undone_at is null and t.id = x.trip_id and t.undone_at is null`;
+    }
+    const fixed = rows.map((r: { no_do: string }) => r.no_do);
+    await tx`update kd_data_fixes set detail = ${tx.json({ fixed })} where id = ${fix}`;
+    console.info(`[kontrol] manual DO m² fix ${fix}: ${JSON.stringify(fixed)}`);
+    return fixed;
+  });
 }
 
 /**

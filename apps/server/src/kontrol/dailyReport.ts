@@ -99,7 +99,7 @@ export function productLineName(brand: string | null | undefined): string {
 export interface DailyReport {
   date: string;
   generatedAt: Date;
-  /** Earliest Tanggal DO the report can see (mirror or history). */
+  /** Since when the data runs without a missing month (a stray older DO does not count). */
   coverageFrom: string | null;
   today: Qty & { antar: Qty; ambil: Qty };
   yesterday: Qty;
@@ -146,6 +146,25 @@ function minusYear(iso: string): string {
   const last = new Date(Date.UTC(y - 1, m, 0)).getUTCDate();
   return `${y - 1}-${String(m).padStart(2, "0")}-${String(Math.min(d, last)).padStart(2, "0")}`;
 }
+
+/**
+ * The start of the unbroken run of months ending at the latest date: walking
+ * back, the first month without a single DO ends it.
+ */
+export function contiguousFrom(dates: string[]): string | null {
+  const first = new Map<string, string>();
+  for (const d of dates) {
+    const m = d.slice(0, 7);
+    const f = first.get(m);
+    if (!f || d < f) first.set(m, d);
+  }
+  let from: string | null = null;
+  for (let m = [...first.keys()].sort().pop(); m && first.has(m); m = addDaysIso(`${m}-01`, -1).slice(0, 7)) from = first.get(m)!;
+  return from;
+}
+
+/** Data from `cov` covers a period starting `iso` (a week's grace: no DOs on New Year's days). */
+export const coversFrom = (cov: string | null, iso: string): boolean => cov !== null && cov <= addDaysIso(iso, 7);
 
 /** Week of the month as the old recap counts it: days 1–7, 8–14, 15–21, 22–28, 29–31. */
 export const weekOfMonth = (day: number) => Math.min(4, Math.floor((day - 1) / 7));
@@ -250,11 +269,7 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
     [from, date],
   )) as RawDo[];
 
-  const [cov] = (await db.unsafe(
-    `select to_char(min(sj_date), 'YYYY-MM-DD') as d from (
-       select min(sj_date) as sj_date from erp_do_header where deleted_at is null
-       ${withHist ? "union all select min(sj_date) from kd_do_hist" : ""}) t`,
-  )) as { d: string | null }[];
+  const coverageFrom = contiguousFrom(rows.map((r) => r.sj_date));
 
   // The previous working day: Monday compares with Saturday, not an empty Sunday.
   const yday = addDaysIso(date, new Date(`${date}T00:00:00Z`).getUTCDay() === 1 ? -2 : -1);
@@ -264,8 +279,7 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
   const lyMonthFrom = `${lyTo.slice(0, 7)}-01`;
   const yearFrom = `${year}-01-01`;
   const lyYearFrom = `${year - 1}-01-01`;
-  const coverageFrom = cov?.d ?? null;
-  const covers = (iso: string) => coverageFrom !== null && coverageFrom <= iso;
+  const covers = (iso: string) => coversFrom(coverageFrom, iso);
 
   const inRange = (a: string, b: string) => rows.filter((r) => r.sj_date >= a && r.sj_date <= b);
   const todayRows = rows.filter((r) => r.sj_date === date);
@@ -517,7 +531,7 @@ export function renderDailySummary(r: DailyReport, opts: { withFile?: boolean } 
     L.push("", "*Pelanggan terbesar hari ini*");
     r.topCustomers.slice(0, 3).forEach((c, i) => L.push(`${i + 1}. ${c.customer} (${c.sales}) ${fmt(c.m2)} m²`));
   }
-  if (r.coverageFrom && r.coverageFrom > `${r.date.slice(0, 4)}-01-01`) {
+  if (r.coverageFrom && !coversFrom(r.coverageFrom, `${r.date.slice(0, 4)}-01-01`)) {
     L.push("", `_Catatan: data DO tersedia sejak ${r.coverageFrom}; YTD belum lengkap._`);
   }
   if (opts.withFile !== false) L.push("", "Ringkasan dan rincian per sales ada di file Excel.");
@@ -640,7 +654,7 @@ export async function buildDailyWorkbook(r: DailyReport): Promise<Buffer> {
     [3, 4, 5, 6].forEach((i) => (pt.getCell(i).numFmt = M2));
     band(pt, LIGHT);
   }
-  if (r.coverageFrom && r.coverageFrom > `${year}-01-01`) {
+  if (r.coverageFrom && !coversFrom(r.coverageFrom, `${year}-01-01`)) {
     ws.getCell(at + 2, 1).value = `Catatan: data DO tersedia sejak ${r.coverageFrom}; YTD dan pembanding tahun lalu belum lengkap sampai riwayat diisi.`;
     ws.getCell(at + 2, 1).font = { italic: true, color: { argb: "FFB42318" } };
   }

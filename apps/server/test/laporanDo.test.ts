@@ -8,7 +8,7 @@ import type { OutboundMessage, SendResult } from "../src/notify/channel.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import {
-  buildDailyWorkbook, delta, gatherDailyReport, longDateId, productLineName, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
+  buildDailyWorkbook, contiguousFrom, coversFrom, delta, gatherDailyReport, longDateId, productLineName, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
 } from "../src/kontrol/dailyReport.js";
 import { stableUuid, wibClock, type Sender } from "../src/kontrol/dailyReportJob.js";
 import { SmileClient, SmileError } from "../src/notify/smile.js";
@@ -106,6 +106,15 @@ describe("Laporan DO Harian (pure)", () => {
     expect(rows[head + 2]).toEqual(["Alcopan", 1, 100, 297.68, 2000, 5953.6]);
     expect(rows[head + 4]).toEqual(["Total", null, 300, 893.04, 5012, 14884]);
     expect(String(rk.getCell(2, 1).value)).toContain("m² dari baris DO");
+  });
+
+  it("coverage is the unbroken run of months: a stray old DO or a gap does not make YTD look complete", () => {
+    expect(contiguousFrom(["2025-01-03", "2025-12-03", "2026-09-14", "2026-10-02", "2026-11-05", "2026-12-28"])).toBe("2026-09-14");
+    expect(contiguousFrom(["2025-12-30", "2026-01-02", "2026-02-09"])).toBe("2025-12-30");
+    expect(contiguousFrom([])).toBeNull();
+    expect(coversFrom("2025-01-03", "2025-01-01")).toBe(true); // first working day of the year
+    expect(coversFrom("2026-09-14", "2026-01-01")).toBe(false);
+    expect(coversFrom(null, "2026-01-01")).toBe(false);
   });
 
   it("product line names read neatly", () => {
@@ -405,6 +414,16 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(h).toEqual({ no_sj: `${P}/DO/H1`, m2: 29.77 });
     const [none] = await db`select count(*)::int as n from erp_do_header where id like ${`${P}-d-h%`}`;
     expect(none.n).toBe(0); // the mirror is never touched
+  });
+
+  it("history runs to today even when the mirror holds a stray old DO", async () => {
+    await dOrder("stray", "A", "2029-01-02", 1, 2.98); // the mirror's oldest date used to end the backfill
+    const row = { id: `${P}-d-gap`, so_no: `${P}/SO/A`, no_sj: `${P}/DO/GAP`, sj_date: "2030-07-01", total_lembar: 4, cancel_order: "No", created_at: "2030-06-30 10:00:00" };
+    const res = await hist.backfillHistory(db, {
+      from: "2030-01-01", now: new Date(`${D}T11:00:00Z`),
+      fetch: async (t) => ({ ok: true, rows: (t === "do_header" ? [row] : []) as any, totalPages: 1, rateLimited: false }) as any,
+    });
+    expect(res).toMatchObject({ dos: 1, error: null });
   });
 
   // ── Sending from the Kabar Pesanan number (its WhatsApp gateway) ─────────────
