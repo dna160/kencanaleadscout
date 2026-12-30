@@ -8,7 +8,7 @@ import type { OutboundMessage, SendResult } from "../src/notify/channel.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import {
-  buildDailyWorkbook, contiguousFrom, coversFrom, delta, gatherDailyReport, longDateId, productLineName, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
+  buildDailyWorkbook, contiguousFrom, coversFrom, delta, gatherDailyReport, gudangOf, longDateId, productLineName, renderDailySummary, sameDayPrevMonth, weekOfMonth, type DailyReport,
 } from "../src/kontrol/dailyReport.js";
 import { stableUuid, wibClock, type Sender } from "../src/kontrol/dailyReportJob.js";
 import { SmileClient, SmileError } from "../src/notify/smile.js";
@@ -21,6 +21,14 @@ const fixture = (): DailyReport => ({
   yesterday: { dos: 2, lembar: 250, m2: 744.2 },
   yesterdayLabel: "kemarin",
   gate: { dos: 2, lembar: 200, m2: 595.36 },
+  pabrik: {
+    today: { dos: 2, lembar: 200, m2: 595.36, antar: { dos: 2, lembar: 200, m2: 595.36 }, ambil: { dos: 0, lembar: 0, m2: 0 } },
+    mtd: { dos: 30, lembar: 4000, m2: 11907.2 },
+  },
+  satelit: [
+    { gudang: "Bekasi", today: { dos: 1, lembar: 100, m2: 297.68 }, mtd: { dos: 8, lembar: 900, m2: 2679.12 }, untracked: 216 },
+    { gudang: "Medan", today: { dos: 0, lembar: 0, m2: 0 }, mtd: { dos: 2, lembar: 100, m2: 297.68 }, untracked: 11 },
+  ],
   so: { dos: 4, lembar: 520, m2: 1547.94 },
   mtd: { dos: 40, lembar: 5000, m2: 14884, prevM2: 13000, lyM2: 16000 },
   ytd: { dos: 900, lembar: 100000, m2: 297680, lyM2: 300000 },
@@ -69,9 +77,10 @@ describe("Laporan DO Harian (pure)", () => {
   it("the WhatsApp text is short and carries today, gate, queue, SO, month, YTD, per tim", () => {
     const t = renderDailySummary(fixture());
     expect(t).toContain("*Laporan DO Harian · Senin, 21 Desember 2026*");
-    expect(t).toContain("📦 *DO hari ini:* 3 DO · 300 lbr · *893 m²* (kemarin 744 m², ▲20%)");
-    expect(t).toContain("🚚 *Keluar gerbang:* 2 DO · 595 m²");
-    expect(t).toContain("⏳ *Belum keluar:* 2 DO (1 tertahan ≥2 hari)");
+    expect(t).toContain("📦 *Total DO hari ini:* 3 DO · 300 lbr · *893 m²* (kemarin 744 m², ▲20%)");
+    expect(t).toContain("🏭 *PABRIK*\n• DO hari ini: 2 DO · 595 m² (diantar 2, diambil 0)\n• Keluar gerbang: 2 DO · 595 m²\n• Belum keluar: 2 DO (1 sudah ≥2 hari)");
+    expect(t).toContain("🏬 *GUDANG SATELIT*\n• Bekasi: 1 DO · 298 m²\n• Medan: 0 DO · 0 m²\n_Belum memakai Kontrol DO");
+    expect(t).not.toMatch(/tertahan|216/); // never presented as held up
     expect(t).toContain("🧾 *SO masuk:* 4 SO · 1.548 m²");
     expect(t).toContain("📅 *Desember s.d. tgl 21:* 14.884 m² (bln lalu 13.000 m², ▲14%)");
     expect(t).toContain("📈 *YTD 2026:* 297.680 m² (thn lalu 300.000 m², ▼1%)");
@@ -80,7 +89,18 @@ describe("Laporan DO Harian (pure)", () => {
     expect(t).toContain("*Product line hari ini*\n• Maco: 200 lbr (595 m²)\n• Alcopan: 100 lbr (298 m²)");
     expect(t).not.toContain("Lainnya:"); // nothing today
     expect(t).toContain("file Excel");
-    expect(t.split("\n").length).toBeLessThan(25);
+    expect(t.split("\n").length).toBeLessThan(32);
+  });
+
+  it("the DO number says the location; Medan has no code, so its team does unless the factory handled the DO", () => {
+    expect(gudangOf("KP/DO-GB-15017/12/26", "Retail", false)).toBe("Bekasi");
+    expect(gudangOf("KP/DO-GSBY-15031/12/26", "Branch Surabaya", false)).toBe("Surabaya");
+    expect(gudangOf("KP/DO-GBDG-1/1/27", "Retail", false)).toBe("GBDG"); // a new warehouse shows by its code
+    expect(gudangOf("KP/DO-15020/12/26", "Retail", false)).toBeNull();
+    expect(gudangOf("KP/DO-15110/12/26", "Branch Medan", false)).toBe("Medan");
+    expect(gudangOf("KP/DO-15659/12/26", "Branch Medan", true)).toBeNull();
+    expect(gudangOf("KP/DO-15660/12/26", "Branch Surabaya", false)).toBeNull(); // sent from the factory
+    for (const no of ["KP/DO-TO-01122/12/26", "KP/DO-SH-01120/12/26", "01192-TS RIT2", "DO 0325A"]) expect(gudangOf(no, "", false)).toBeNull();
   });
 
   it("without Kontrol DO the gate and queue lines are left out; partial history is flagged", () => {
@@ -100,6 +120,14 @@ describe("Laporan DO Harian (pure)", () => {
     const rk = wb.getWorksheet("Ringkasan")!;
     const rows: (string | number | null)[][] = [];
     rk.eachRow((row) => rows.push([1, 2, 3, 4, 5, 6].map((i) => row.getCell(i).value as string | number | null)));
+    const lok = rows.findIndex((r) => r[0] === "Lokasi");
+    expect(rows.slice(lok + 1, lok + 5)).toEqual([
+      ["Pabrik", 2, 200, 595.36, 11907.2, 2],
+      ["Gudang satelit Bekasi", 1, 100, 297.68, 2679.12, 216],
+      ["Gudang satelit Medan", 0, 0, 0, 297.68, 11],
+      ["Total", 3, 300, 893.04, 14884, 229],
+    ]);
+    expect(rows.some((r) => r[0] === "Tim")).toBe(true);
     const head = rows.findIndex((r) => r[0] === "Product line");
     expect(head).toBeGreaterThan(0);
     expect(rows[head + 1]).toEqual(["Maco", 2, 200, 595.36, 3000, 8930.4]);
@@ -290,6 +318,32 @@ describe.skipIf(!hasDb)("Laporan DO Harian over the real schema", async () => {
     expect(r.dos.map((d) => d.no_sj)).toEqual([`${P}/DO/1`, `${P}/DO/2`]);
     const buf = await buildDailyWorkbook(r);
     expect(buf.subarray(0, 2).toString()).toBe("PK");
+  });
+
+  it("factory and satellite warehouses are separate: only factory DOs count as not out yet", async () => {
+    await db`insert into erp_sales (id, sales_name, department) values (${`${P}-s3`}, 'Frengky', 'Branch Medan')`;
+    await so("M", "Frengky", `${P}-s3`, "Toko Medan", D);
+    const add = (tag: string, soTag: string, no: string) => db`
+      insert into erp_do_header (id, so_no, no_sj, sj_date, cara_kirim, cancel_order, total_lembar)
+      values (${`${P}-d-${tag}`}, ${`${P}/SO/${soTag}`}, ${no}, ${D}, 'di Antar', 'No', 10)`;
+    await add("gb", "A", `${P}/DO-GB-1/3/31`);
+    await add("sby", "B", `${P}/DO-GSBY-2/3/31`);
+    await add("mdn", "M", `${P}/DO-3/3/31`);
+    await add("mdnf", "M", `${P}/DO-4/3/31`);
+    await db`insert into notify_departures (do_id, departed_at, by_name) values (${`${P}-d-mdnf`}, ${`${D}T05:00:00Z`}, 'test')`;
+    try {
+      const r = await gatherDailyReport(db, D, new Date(`${D}T10:30:00Z`));
+      expect(r.today.dos).toBe(6);
+      expect(r.pabrik.today.dos).toBe(3); // 1, 2 and the Medan DO that left the factory gate
+      const mine = r.satelit.filter((s) => s.today.dos > 0);
+      expect(mine.map((s) => [s.gudang, s.today.dos, s.untracked! >= 1]).sort()).toEqual([["Bekasi", 1, true], ["Medan", 1, true], ["Surabaya", 1, true]]);
+      expect(r.pabrik.mtd.m2 + r.satelit.reduce((a, s) => a + s.mtd.m2, 0)).toBeCloseTo(r.mtd.m2, 1);
+      const q = r.queue!.items.map((i) => i.no_sj);
+      expect(q).toContain(`${P}/DO/1`);
+      expect(q.filter((n) => /DO-(GB|GSBY|3|4)/.test(n) && n.startsWith(P))).toEqual([]);
+    } finally {
+      await db`delete from notify_departures where do_id like ${`${P}%`}`;
+    }
   });
 
   it("the tick sends once a day after the set time, paced, text then Excel, to group and numbers", async () => {

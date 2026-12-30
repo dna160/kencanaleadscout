@@ -110,6 +110,8 @@ export async function laporanDoRoutes(app: FastifyInstance): Promise<void> {
       text: renderDailySummary(r),
       today: r.today, gate: r.gate, so: r.so, mtd: r.mtd, ytd: r.ytd,
       queue: r.queue ? { total: r.queue.total, overdue2: r.queue.overdue2 } : null,
+      pabrik: r.pabrik,
+      satelit: r.satelit,
       coverageFrom: r.coverageFrom,
     };
   });

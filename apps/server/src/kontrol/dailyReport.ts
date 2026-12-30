@@ -96,6 +96,31 @@ export function productLineName(brand: string | null | undefined): string {
   return b.toLowerCase().replace(/(^|[\s/-])(\p{L})/gu, (_m, sep: string, c: string) => sep + c.toUpperCase());
 }
 
+/** Where a DO ships from: null = the factory, else the satellite warehouse's name. */
+export type Gudang = string | null;
+
+const GUDANG_CODE: Record<string, string> = { GB: "Bekasi", GSBY: "Surabaya", GMDN: "Medan" };
+
+/**
+ * The DO number carries the warehouse: KP/DO-GB-… Bekasi, KP/DO-GSBY-… Surabaya,
+ * plain KP/DO-… the factory. Another G… code is a new warehouse, shown by its
+ * code. Medan has no code of its own: a plain DO of the Branch Medan team is
+ * Medan's, unless Kontrol DO at the factory has planned it or let it out.
+ */
+export function gudangOf(noSj: string, tim: string, atFactory: boolean): Gudang {
+  const code = /DO-(G[A-Z]+)-/i.exec(noSj)?.[1]?.toUpperCase();
+  if (code) return GUDANG_CODE[code] ?? code;
+  return /^branch medan$/i.test(tim.trim()) && !atFactory ? "Medan" : null;
+}
+
+export interface SatelitRow {
+  gudang: string;
+  today: Qty;
+  mtd: Qty;
+  /** DOs with no recorded exit: these warehouses do not use Kontrol DO yet. */
+  untracked: number | null;
+}
+
 export interface DailyReport {
   date: string;
   generatedAt: Date;
@@ -107,9 +132,14 @@ export interface DailyReport {
   yesterdayLabel: string;
   /** Kontrol DO gate exits on the day; null when Kontrol DO is not installed. */
   gate: Qty | null;
+  /** The factory's share of today and the month. */
+  pabrik: { today: Qty & { antar: Qty; ambil: Qty }; mtd: Qty };
+  /** The satellite warehouses with DOs this month or still open, largest first. */
+  satelit: SatelitRow[];
   so: Qty;
   mtd: Qty & { prevM2: number; lyM2: number | null };
   ytd: Qty & { lyM2: number | null };
+  /** Factory DOs only: the satellite warehouses do not record exits. */
   queue: { total: number; overdue2: number; items: QueueItem[] } | null;
   bySales: SalesRow[];
   byTim: { tim: string; today: number; mtd: number; prevMtd: number; ytd: number }[];
@@ -307,6 +337,17 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
     gate = sumQ(g);
   }
 
+  // Factory or satellite warehouse. Medan's DOs carry no code, so ask Kontrol DO which ones the factory handled.
+  const medan = rows.filter((r) => gudangOf(r.no_sj, r.tim, false) === "Medan").map((r) => r.id);
+  const atFactory = new Set<string>();
+  for (const [on, sql] of [
+    [withKd, "select do_ref as id from kd_plan where do_ref = any($1::text[])"],
+    [withDep, "select do_id as id from notify_departures where undone_at is null and do_id = any($1::text[])"],
+  ] as const) {
+    if (on && medan.length) for (const x of (await db.unsafe(sql, [medan])) as { id: string }[]) atFactory.add(x.id);
+  }
+  const gudang = (r: RawDo): Gudang => gudangOf(r.no_sj, r.tim, atFactory.has(r.id));
+
   // Plan status for today's DOs that have not left.
   const planStatus = new Map<string, string>();
   if (withKd) {
@@ -344,14 +385,21 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
 
   // Queue: every DO due by today that has not left the gate (Kontrol DO).
   let queue: DailyReport["queue"] = null;
+  const untracked = new Map<string, number>();
   if (withKd) {
     const { queue: kdQueue, holdLabel } = await import("./plan.js");
     const q = (await kdQueue(db, date)) as any[];
-    const m2ByDo = new Map(rows.map((x) => [x.id, x.m2]));
+    const byId = new Map(rows.map((x) => [x.id, x]));
     const waiting = q.filter(
-      (r) => ["unplanned", "planned", "delayed", "resend"].includes(r.status) && !(r.plan_date && r.plan_date > date) && (!r.sj_date || r.sj_date <= date),
+      (r) => ["unplanned", "planned", "delayed", "resend"].includes(r.status) && !(r.status === "unplanned" && r.out_at) && !(r.plan_date && r.plan_date > date) && (!r.sj_date || r.sj_date <= date),
     );
     const items: QueueItem[] = waiting
+      .filter((r) => {
+        const raw = byId.get(r.do_ref);
+        const g = raw ? gudang(raw) : gudangOf(r.no_do, "", false);
+        if (g) untracked.set(g, (untracked.get(g) ?? 0) + 1);
+        return !g;
+      })
       .map((r) => ({
         no_sj: r.no_do,
         sj_date: r.sj_date,
@@ -360,7 +408,7 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
         sales: r.sales ?? "",
         status: STATUS_ID[r.status] ?? r.status,
         driver: r.mode === "diambil" ? "Diambil" : r.mode === "ekspedisi" ? `Ekspedisi ${r.ekspedisi_name ?? ""}`.trim() : r.driver_name ?? "",
-        m2: Number(r.m2) > 0 ? Number(r.m2) : m2ByDo.get(r.do_ref) ?? 0,
+        m2: Number(r.m2) > 0 ? Number(r.m2) : byId.get(r.do_ref)?.m2 ?? 0,
         note: (r.hold_reason ? holdLabel(r.hold_reason, r.hold_note ?? null) : null) ?? r.note ?? "",
       }))
       .sort((a, b) => b.age_days - a.age_days || a.no_sj.localeCompare(b.no_sj));
@@ -455,15 +503,27 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
     .filter((x) => x.mtd.lembar > 0)
     .sort((a, b) => (a.line === "Lainnya" ? 1 : 0) - (b.line === "Lainnya" ? 1 : 0) || b.today.m2 - a.today.m2 || b.mtd.m2 - a.mtd.m2);
 
-  const todayQ = sumQ(todayRows);
+  const split = (rs: RawDo[]) => ({ ...sumQ(rs), antar: sumQ(rs.filter((r) => !isAmbil(r.cara_kirim))), ambil: sumQ(rs.filter((r) => isAmbil(r.cara_kirim))) });
+  const names = new Set([...mtdRows.map(gudang).filter((g): g is string => g !== null), ...untracked.keys()]);
+  const satelit: SatelitRow[] = [...names]
+    .map((g) => ({
+      gudang: g,
+      today: sumQ(todayRows.filter((r) => gudang(r) === g)),
+      mtd: sumQ(mtdRows.filter((r) => gudang(r) === g)),
+      untracked: withKd ? untracked.get(g) ?? 0 : null,
+    }))
+    .sort((a, b) => b.mtd.m2 - a.mtd.m2 || a.gudang.localeCompare(b.gudang));
+
   return {
     date,
     generatedAt: now,
     coverageFrom,
-    today: { ...todayQ, antar: sumQ(todayRows.filter((r) => !isAmbil(r.cara_kirim))), ambil: sumQ(todayRows.filter((r) => isAmbil(r.cara_kirim))) },
+    today: split(todayRows),
     yesterday: sumQ(rows.filter((r) => r.sj_date === yday)),
     yesterdayLabel: yday === addDaysIso(date, -1) ? "kemarin" : DAYS_ID[new Date(`${yday}T00:00:00Z`).getUTCDay()]!,
     gate,
+    pabrik: { today: split(todayRows.filter((r) => !gudang(r))), mtd: sumQ(mtdRows.filter((r) => !gudang(r))) },
+    satelit,
     so: { dos: so?.dos ?? 0, lembar: Math.round(so?.lembar ?? 0), m2: r2(so?.m2 ?? 0) },
     mtd: {
       ...sumQ(mtdRows),
@@ -509,11 +569,18 @@ export function renderDailySummary(r: DailyReport, opts: { withFile?: boolean } 
     return d && base !== null ? ` (${label} ${fmt(base)} m², ${d})` : "";
   };
   L.push(`*Laporan DO Harian · ${longDateId(r.date)}*`, "");
-  L.push(`📦 *DO hari ini:* ${fmt(r.today.dos)} DO · ${fmt(r.today.lembar)} lbr · *${fmt(r.today.m2)} m²*${dd(r.today.m2, r.yesterday.m2, r.yesterdayLabel)}`);
-  if (r.today.dos) L.push(`    Diantar ${fmt(r.today.antar.dos)} DO · Diambil ${fmt(r.today.ambil.dos)} DO`);
-  if (r.gate) L.push(`🚚 *Keluar gerbang:* ${fmt(r.gate.dos)} DO · ${fmt(r.gate.m2)} m²`);
-  if (r.queue) L.push(`⏳ *Belum keluar:* ${fmt(r.queue.total)} DO${r.queue.overdue2 ? ` (${fmt(r.queue.overdue2)} tertahan ≥2 hari)` : ""}`);
+  L.push(`📦 *Total DO hari ini:* ${fmt(r.today.dos)} DO · ${fmt(r.today.lembar)} lbr · *${fmt(r.today.m2)} m²*${dd(r.today.m2, r.yesterday.m2, r.yesterdayLabel)}`);
   L.push(`🧾 *SO masuk:* ${fmt(r.so.dos)} SO · ${fmt(r.so.m2)} m²`);
+  const p = r.pabrik.today;
+  L.push("", "🏭 *PABRIK*");
+  L.push(`• DO hari ini: ${fmt(p.dos)} DO · ${fmt(p.m2)} m²${p.dos ? ` (diantar ${fmt(p.antar.dos)}, diambil ${fmt(p.ambil.dos)})` : ""}`);
+  if (r.gate) L.push(`• Keluar gerbang: ${fmt(r.gate.dos)} DO · ${fmt(r.gate.m2)} m²`);
+  if (r.queue) L.push(`• Belum keluar: ${fmt(r.queue.total)} DO${r.queue.overdue2 ? ` (${fmt(r.queue.overdue2)} sudah ≥2 hari)` : ""}`);
+  if (r.satelit.length) {
+    L.push("", "🏬 *GUDANG SATELIT*");
+    for (const s of r.satelit) L.push(`• ${s.gudang}: ${fmt(s.today.dos)} DO · ${fmt(s.today.m2)} m²`);
+    if (r.queue) L.push("_Belum memakai Kontrol DO, jadi status keluarnya belum tercatat._");
+  }
   const lines = r.productLines.filter((x) => x.today.lembar > 0);
   if (lines.length) {
     L.push("", "*Product line hari ini*");
@@ -617,10 +684,10 @@ export async function buildDailyWorkbook(r: DailyReport): Promise<Buffer> {
     [{ h: "Metrik", w: 52 }, { h: "DO", w: 10, fmt: M2 }, { h: "Lembar", w: 12, fmt: M2 }, { h: "m²", w: 14, fmt: M2 }, { h: "Pembanding m²", w: 16, fmt: M2 }, { h: "Δ", w: 10, fmt: "+0%;-0%;0%" }],
     [
       [`DO terbit hari ini (pembanding: ${r.yesterdayLabel})`, r.today.dos, r.today.lembar, r.today.m2, r.yesterday.m2, pct(r.today.m2, r.yesterday.m2)],
-      ["   · Diantar", r.today.antar.dos, r.today.antar.lembar, r.today.antar.m2, null, null],
-      ["   · Diambil pelanggan", r.today.ambil.dos, r.today.ambil.lembar, r.today.ambil.m2, null, null],
-      ...(r.gate ? [["Keluar gerbang hari ini (Kontrol DO)", r.gate.dos, r.gate.lembar, r.gate.m2, null, null] as (string | number | null)[]] : []),
-      ...(r.queue ? [["Belum keluar (antrian s.d. hari ini)", r.queue.total, null, r.queue.items.reduce((a, i) => a + i.m2, 0), null, null] as (string | number | null)[]] : []),
+      ["   · Diantar (semua lokasi)", r.today.antar.dos, r.today.antar.lembar, r.today.antar.m2, null, null],
+      ["   · Diambil pelanggan (semua lokasi)", r.today.ambil.dos, r.today.ambil.lembar, r.today.ambil.m2, null, null],
+      ...(r.gate ? [["Pabrik: keluar gerbang hari ini (Kontrol DO)", r.gate.dos, r.gate.lembar, r.gate.m2, null, null] as (string | number | null)[]] : []),
+      ...(r.queue ? [["Pabrik: belum keluar (antrian s.d. hari ini)", r.queue.total, null, r.queue.items.reduce((a, i) => a + i.m2, 0), null, null] as (string | number | null)[]] : []),
       ["SO masuk hari ini", r.so.dos, r.so.lembar, r.so.m2, null, null],
       [`${mName} s.d. tgl ${Number(r.date.slice(8, 10))} (pembanding: bulan lalu periode sama)`, r.mtd.dos, r.mtd.lembar, r.mtd.m2, r.mtd.prevM2, pct(r.mtd.m2, r.mtd.prevM2)],
       [`${mName} ${year} vs ${mName} ${Number(year) - 1} periode sama`, null, null, r.mtd.m2, r.mtd.lyM2, pct(r.mtd.m2, r.mtd.lyM2)],
@@ -628,6 +695,26 @@ export async function buildDailyWorkbook(r: DailyReport): Promise<Buffer> {
     ],
   );
   at += 1;
+  at = table(
+    ws,
+    at,
+    [{ h: "Lokasi", w: 52 }, { h: "DO hari ini", w: 10, fmt: M2 }, { h: "Lembar hari ini", w: 12, fmt: M2 }, { h: "m² hari ini", w: 14, fmt: M2 },
+     { h: `m² ${mName}`, w: 16, fmt: M2 }, { h: "Belum tercatat keluar", w: 10, fmt: M2 }],
+    [
+      ["Pabrik", r.pabrik.today.dos, r.pabrik.today.lembar, r.pabrik.today.m2, r.pabrik.mtd.m2, r.queue?.total ?? null],
+      ...r.satelit.map((x) => [`Gudang satelit ${x.gudang}`, x.today.dos, x.today.lembar, x.today.m2, x.mtd.m2, x.untracked] as (string | number | null)[]),
+    ],
+  );
+  const lt = ws.getRow(at);
+  lt.values = ["Total", r.today.dos, r.today.lembar, r.today.m2, r.mtd.m2, r.queue ? r.queue.total + r.satelit.reduce((a, x) => a + (x.untracked ?? 0), 0) : null];
+  [2, 3, 4, 5, 6].forEach((i) => (lt.getCell(i).numFmt = M2));
+  band(lt, LIGHT);
+  if (r.satelit.length && r.queue) {
+    at += 1;
+    ws.getCell(at, 1).value = "Gudang satelit belum memakai Kontrol DO: DO-nya bisa saja sudah keluar, hanya belum tercatat.";
+    ws.getCell(at, 1).font = { italic: true };
+  }
+  at += 2;
   at = table(
     ws,
     at,
