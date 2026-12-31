@@ -40,6 +40,8 @@ import {
   type PlanFacts,
   renderDispatchReminder,
   renderHoldReminder,
+  renderNotOutReminder,
+  type NotOutItem,
   renderDoCancelledNotice,
   renderSalesCc,
   renderShadow,
@@ -812,16 +814,13 @@ async function processHoldReminder(deps: DispatchDeps, row: LedgerRow): Promise<
  * logistics numbers set in Konfigurasi. The customer is never messaged on the
  * strength of a missing mark.
  */
-/** §23.6.6: DOs planned for today that have not left the gate (manual DOs included). */
-async function plannedNotOut(db: AnySql, today: string): Promise<UnmarkedRow[]> {
-  return db<UnmarkedRow[]>`
-    select p.do_ref as do_id, coalesce(p.no_do, p.do_ref) as no_sj, coalesce(p.so_no, '-') as so_no,
-           coalesce(h.customer_name_text, m.customer) as customer, h.sales_name_id, h.sales_name_text
-      from kd_plan p
-      left join erp_so_header h on h.po_no = p.so_no
-      left join kd_manual_do m on p.source = 'manual' and m.id::text = substr(p.do_ref, 3)
-     where p.plan_date = ${today}::date and p.status = 'planned'
-     order by p.no_do`;
+/** §23.6.6: factory DOs not out of the gate yet, exactly those the daily report counts as "Belum keluar". */
+async function factoryNotOut(db: AnySql, today: string, now: Date): Promise<NotOutItem[]> {
+  const { gatherDailyReport } = await import("../kontrol/dailyReport.js");
+  const items: NotOutItem[] = (await gatherDailyReport(db, today, now)).queue?.items ?? [];
+  // Nothing ships on Sunday: stay quiet unless something was planned for it.
+  const sunday = new Date(`${today}T00:00:00Z`).getUTCDay() === 0;
+  return sunday && !items.some((i) => i.plan_date === today) ? [] : items;
 }
 
 export async function planReminders(deps: DispatchDeps): Promise<number> {
@@ -829,11 +828,27 @@ export async function planReminders(deps: DispatchDeps): Promise<number> {
   if (mode === "off" || !deps.reminders) return 0;
   const now = deps.now();
   const today = wibDate(now);
-  const [s] = await db<{ hour: number; numbers: string[]; admin: string | null; warehouse: string | null }[]>`
+  const [s] = await db<{ hour: number; numbers: string[]; admin: string | null; warehouse: string | null; done: string | null; src: string | null; jid: string | null }[]>`
     select dispatch_remind_hour as hour, dispatch_remind_numbers as numbers,
-           sales_admin_number as admin, warehouse_number as warehouse
-      from notify_settings where id = 1`;
-  if (!s || s.hour < 0 || s.hour > 23 || wibHour(now) < s.hour) return 0;
+           sales_admin_number as admin, warehouse_number as warehouse,
+           to_char(dispatch_reminded_on, 'YYYY-MM-DD') as done,
+           to_jsonb(s) ->> 'schedule_source' as src, to_jsonb(s) ->> 'coord_group_jid' as jid
+      from notify_settings s where id = 1`;
+  if (!s || s.hour < 0 || s.hour > 23 || wibHour(now) < s.hour || s.done === today) return 0;
+  // §23.6.6: with the plan as the schedule, the list is what the factory has not
+  // let out, to the one coordination group (the numbers if none is set). Read
+  // before the day is claimed, so a failed read is tried again.
+  const planMode = s.src === "plan";
+  let notOut: NotOutItem[] = [];
+  if (planMode) {
+    try {
+      notOut = await factoryNotOut(db, today, now);
+    } catch (err) {
+      // Never let the list hold up the other messages; the next pass tries again.
+      console.error("[notify] daftar belum keluar gagal dibaca:", redactSecrets(String(err)));
+      return 0;
+    }
+  }
   const claimed = await db`
     update notify_settings set dispatch_reminded_on = ${today}::date
      where id = 1 and dispatch_reminded_on is distinct from ${today}::date
@@ -841,42 +856,29 @@ export async function planReminders(deps: DispatchDeps): Promise<number> {
   `;
   if (!claimed.length) return 0; // already done today (or by another replica)
 
-  // §23.6.6: with the plan as the schedule, the list is today's plans not yet
-  // out of the gate, to the one coordination group (the numbers if none is set).
-  const [g] = await db<{ src: string | null; jid: string | null }[]>`
-    select to_jsonb(s) ->> 'schedule_source' as src, to_jsonb(s) ->> 'coord_group_jid' as jid from notify_settings s where id = 1`;
-  const planMode = g?.src === "plan";
-  const rows: UnmarkedRow[] = planMode ? await plannedNotOut(db, today) : await unmarkedToday(db, today);
-  if (!rows.length) return 0;
-  const byPhone = new Map<string, UnmarkedRow[]>();
-  const add = (phone: string, list: UnmarkedRow[]) => {
-    const cur = byPhone.get(phone) ?? [];
-    for (const r of list) if (!cur.includes(r)) cur.push(r);
-    byPhone.set(phone, cur);
-  };
-  if (planMode && g?.jid) add(g.jid, rows);
+  const unmarked: UnmarkedRow[] = planMode ? [] : await unmarkedToday(db, today);
+  const count = planMode ? notOut.length : unmarked.length;
+  if (!count) return 0;
+  const body = planMode
+    ? renderNotOutReminder(today, notOut)
+    : renderDispatchReminder(today, unmarked.map((r) => ({ sjNo: r.no_sj ?? r.do_id, soNo: r.so_no, customer: r.customer ?? "-" })), mode === "shadow");
   // PRD §21.3: Sales Admin and the warehouse contact, plus any extra numbers.
-  else for (const n of [s.admin, s.warehouse, ...(s.numbers ?? [])]) if (n) add(n, rows);
-  if (!byPhone.size) return 0;
+  const to = planMode && s.jid ? [s.jid] : [...new Set([s.admin, s.warehouse, ...(s.numbers ?? [])].filter((n): n is string => Boolean(n)))];
+  if (!to.length) return 0;
   const lmode = ledgerMode(mode);
-  const planned = [...byPhone.entries()].map(([phone, list]) => ({
+  const planned = to.map((phone) => ({
     mode: lmode,
     milestone: DISPATCH_REMINDER,
     so_no: null,
     recipient_role: "sales_cc",
     to_number: phone,
-    body: renderDispatchReminder(
-      today,
-      list.map((r) => ({ sjNo: r.no_sj ?? r.do_id, soNo: r.so_no, customer: r.customer ?? "-" })),
-      mode === "shadow",
-      planMode,
-    ),
+    body,
     status: "pending",
     idempotency_key: outboxKey(mode, DISPATCH_REMINDER, `${today}:${phone}`, "sales_cc"),
     due_at: now,
     channel: deps.channel.mode,
     context_source: "erp",
-    meta: db.json({ date: today, count: list.length }),
+    meta: db.json({ date: today, count }),
   }));
   await db`
     insert into notify_ledger ${db(planned, "mode", "milestone", "so_no", "recipient_role", "to_number", "body", "status",

@@ -72,6 +72,8 @@ export interface QueueItem {
   driver: string;
   m2: number;
   note: string;
+  /** The day it was planned for; null when not planned (or held without a date). */
+  plan_date?: string | null;
 }
 
 export interface MatrixRow {
@@ -391,7 +393,8 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
     const q = (await kdQueue(db, date)) as any[];
     const byId = new Map(rows.map((x) => [x.id, x]));
     const waiting = q.filter(
-      (r) => ["unplanned", "planned", "delayed", "resend"].includes(r.status) && !(r.status === "unplanned" && r.out_at) && !(r.plan_date && r.plan_date > date) && (!r.sj_date || r.sj_date <= date),
+      (r) => ["unplanned", "planned", "delayed", "resend"].includes(r.status) && !(r.status === "unplanned" && r.out_at) && !(r.plan_date && r.plan_date > date) && (!r.sj_date || r.sj_date <= date)
+        && !/^test\b/i.test(r.no_do), // test entries typed in Selaras
     );
     const items: QueueItem[] = waiting
       .filter((r) => {
@@ -409,6 +412,7 @@ export async function gatherDailyReport(db: AnySql, date: string, now = new Date
         status: STATUS_ID[r.status] ?? r.status,
         driver: r.mode === "diambil" ? "Diambil" : r.mode === "ekspedisi" ? `Ekspedisi ${r.ekspedisi_name ?? ""}`.trim() : r.driver_name ?? "",
         m2: Number(r.m2) > 0 ? Number(r.m2) : byId.get(r.do_ref)?.m2 ?? 0,
+        plan_date: r.plan_date ?? null,
         note: (r.hold_reason ? holdLabel(r.hold_reason, r.hold_note ?? null) : null) ?? r.note ?? "",
       }))
       .sort((a, b) => b.age_days - a.age_days || a.no_sj.localeCompare(b.no_sj));

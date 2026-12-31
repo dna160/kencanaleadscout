@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import type { Channel, OutboundMessage, SendResult } from "../src/notify/channel.js";
-import { addDaysIso, formatDateId, outsideJabodetabek, renderCustomerMessage, renderDispatchReminder, sampleContext } from "../src/notify/messages.js";
+import { addDaysIso, formatDateId, outsideJabodetabek, renderCustomerMessage, renderNotOutReminder, sampleContext } from "../src/notify/messages.js";
 import { wibDate } from "../src/notify/rules.js";
 import { doKey, parsePlanSheet, tripOf } from "../src/kontrol/importExcel.js";
 import { holdFromText, parseHold, plausibleM2 } from "../src/kontrol/plan.js";
@@ -50,11 +50,18 @@ describe("§23 wording (pure)", () => {
     expect(t).toContain("sudah siap diambil mulai");
   });
 
-  it("13:00 reminder in plan mode names the gate, not /kirim", () => {
-    const t = renderDispatchReminder("2026-11-17", [{ sjNo: "KP/DO-1", soNo: "SO.1", customer: "TOKO" }], false, true);
-    expect(t).toContain("Belum keluar gerbang");
+  it("13:00 reminder in plan mode lists what has not left, by what it waits for", () => {
+    const t = renderNotOutReminder("2026-12-31", [
+      { no_sj: "KP/DO-1", sj_date: "2026-12-15", customer: "TOKO A", driver: "", plan_date: "2026-12-17" },
+      { no_sj: "KP/DO-2", sj_date: "2026-12-19", customer: "TOKO B", driver: "", plan_date: null },
+      { no_sj: "KP/DO-3", sj_date: "2026-12-31", customer: "-", driver: "Sugeng", plan_date: "2026-12-31" },
+    ]);
+    expect(t).toContain("⏰ *Kontrol DO: belum keluar gerbang pabrik*\nKamis, 31 Desember 2026 · 3 DO");
+    expect(t).toContain("*Direncanakan hari ini (1)*\n• KP/DO-3 — Sugeng\n\n*Lewat tanggal rencana (1)*\n• KP/DO-1 — TOKO A — rencana 17 Des, belum ada supir\n\n*Belum direncanakan (1)*\n• KP/DO-2 — TOKO B — DO 19 Des");
     expect(t).toContain("Kontrol DO › Gerbang");
-    expect(t).not.toContain("/kirim");
+    expect(t).not.toMatch(/\/kirim|SHADOW|lainnya/);
+    const many = renderNotOutReminder("2026-12-31", Array.from({ length: 70 }, (_, i) => ({ no_sj: `KP/DO-${i}`, sj_date: "2026-12-30", customer: "X", driver: "", plan_date: null })));
+    expect(many).toContain("_dan 10 DO lainnya_");
   });
 });
 
@@ -198,7 +205,7 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     await db`delete from kd_drivers where name like ${`${P}%`}`;
     await db`delete from kd_vehicles where plate like 'B 23%'`;
     await db`delete from kd_guards where name like ${`${P}%`}`;
-    await db`delete from notify_ledger where so_no like ${`${P}%`} or to_number in (${REP}, ${GROUP})`;
+    await db`delete from notify_ledger where so_no like ${`${P}%`} or to_number in (${REP}, ${GROUP}, '+6281293000001', '+6281293000002')`;
     await db`delete from notify_dispatch_marks where do_id like ${`${P}%`}`;
     await db`delete from notify_dispatch where do_id like ${`${P}%`}`;
     await db`delete from notify_departures where do_id like ${`${P}%`} or no_sj like ${`%${P}%`}`;
@@ -485,6 +492,25 @@ describe.skipIf(!hasDb)("Kontrol DO over the real schema (§23.9)", async () => 
     expect(g).toHaveLength(1);
     expect(g[0]!.text).toContain(a.sjNo);
     expect(g[0]!.text).not.toContain(b.sjNo);
+  });
+
+  it("13:00 in plan mode without a group: every factory DO not out goes to each number, once; satellite DOs stay out", async () => {
+    const N = ["+6281293000001", "+6281293000002"];
+    await db`update notify_settings set schedule_source = 'plan', dispatch_remind_numbers = ${N}, dispatch_remind_hour = 0, dispatch_reminded_on = null where id = 1`;
+    const a = await seed("n1", today());
+    const late = await seed("n2", plus(-2)); // never planned
+    const sat = await seed("n3", plus(-2));
+    await db`update erp_do_header set no_sj = ${`KP/DO-GB-${P}-n3`} where id = ${sat.doId}`;
+    await save(a.doId);
+    await disp.dispatchOnce(deps({ reminders: true }));
+    await disp.dispatchOnce(deps({ reminders: true }));
+    const got = ch.sent.filter((m) => N.includes(m.to));
+    expect(got.map((m) => m.to).sort()).toEqual(N);
+    for (const m of got) {
+      expect(m.text).toContain(a.sjNo);
+      expect(m.text).toContain(late.sjNo);
+      expect(m.text).not.toContain("DO-GB-");
+    }
   });
 
   it("guards: one PIN each, unique; the PIN names the guard; role PINs", async () => {

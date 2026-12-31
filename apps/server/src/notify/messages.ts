@@ -453,26 +453,52 @@ export function renderDispatchReminder(
   dateIso: string,
   rows: { sjNo: string; soNo: string; customer: string }[],
   shadow: boolean,
-  /** §23.6.6: the Kontrol DO plan is the schedule; the gate presses Keluar. */
-  plan = false,
 ): string {
   const max = 25;
   const lines = rows.slice(0, max).map((r) => `• ${r.sjNo} — ${r.soNo} — ${r.customer}`);
   if (rows.length > max) lines.push(`• dan ${rows.length - max} lainnya`);
-  if (plan) {
-    return [
-      `${shadow ? "[SHADOW] " : ""}⏰ *Kontrol DO* — Belum keluar gerbang (${formatDateId(dateIso)})`,
-      `${rows.length} DO direncanakan keluar hari ini, tetapi belum ditekan "Keluar" oleh satpam:`,
-      lines.join("\n"),
-      "Bila truk sudah keluar, satpam menekan \"Keluar\" di LeadScout › Kontrol DO › Gerbang. Bila jadwalnya bergeser, tekan Tunda di Kontrol DO › Dashboard; pelanggan yang sudah dikabari akan menerima jadwal barunya.",
-    ].join("\n\n");
-  }
   return [
     `${shadow ? "[SHADOW] " : ""}⏰ *Kabar Pesanan* — Pengiriman belum tercatat berangkat`,
     `Surat jalan berikut dijadwalkan dikirim hari ini (${formatDateId(dateIso)}), tetapi belum ditekan "Keluar" di gerbang:`,
     lines.join("\n"),
     "Pelanggan belum menerima kabar \"sedang dikirim\". Bila truk sudah keluar, satpam menekan \"Keluar\" di LeadScout › Kontrol DO › Gerbang (rencanakan dulu di Rencana Kirim bila belum). Bila jadwalnya bergeser, ubah tanggal DO di XTable atau tandai Tunda di LeadScout › Kabar Pesanan › Pengiriman.",
   ].join("\n\n");
+}
+
+export interface NotOutItem {
+  no_sj: string;
+  sj_date: string | null;
+  customer: string;
+  driver: string;
+  plan_date?: string | null;
+}
+
+/**
+ * §23.6.6, to internal numbers or the coordination group: every factory DO that
+ * has not left the gate (the daily report's "Belum keluar"), by what it waits for.
+ */
+export function renderNotOutReminder(dateIso: string, items: NotOutItem[]): string {
+  const max = 60;
+  let left = max;
+  const short = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]!.slice(0, 3)}`;
+  const section = (title: string, list: NotOutItem[], detail: (i: NotOutItem) => string) => {
+    if (!list.length) return null;
+    const show = list.slice(0, left);
+    left -= show.length;
+    return [`*${title} (${list.length})*`, ...show.map((i) => ["• " + i.no_sj, i.customer.trim().replace(/^-$/, ""), detail(i)].filter(Boolean).join(" — "))].join("\n");
+  };
+  const who = (i: NotOutItem) => i.driver || "belum ada supir";
+  const parts = [
+    section("Direncanakan hari ini", items.filter((i) => i.plan_date === dateIso), who),
+    section("Lewat tanggal rencana", items.filter((i) => i.plan_date && i.plan_date < dateIso), (i) => `rencana ${short(i.plan_date!)}, ${who(i)}`),
+    section("Belum direncanakan", items.filter((i) => !i.plan_date), (i) => (i.sj_date ? `DO ${short(i.sj_date)}` : "")),
+  ];
+  return [
+    `⏰ *Kontrol DO: belum keluar gerbang pabrik*\n${formatDateId(dateIso)} · ${items.length} DO`,
+    ...parts,
+    items.length > max ? `_dan ${items.length - max} DO lainnya_` : null,
+    "Sudah keluar? Satpam menekan \"Keluar\" di Kontrol DO › Gerbang.\nJadwal bergeser? Tekan Tunda di Kontrol DO › Dashboard.",
+  ].filter(Boolean).join("\n\n");
 }
 
 /** To the rep and Sales Admin: a customer asked to move a delivery and nobody has answered (PRD §21.5). */
